@@ -1,5 +1,6 @@
 ﻿#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -34,6 +35,7 @@ namespace {
 int g_dictionary_id = 16;
 
 ros::Publisher g_position_pub;
+ros::Publisher g_velocity_pub;
 
 geometry_msgs::PoseStamped g_current_pose;
 std::mutex g_pose_mutex;
@@ -112,6 +114,7 @@ det_maker::VisionUiState BuildVisionUiState() {
     det_maker::VisionUiState ui_state;
     ui_state.publishing_enabled = g_publishing_enabled.load();
     ui_state.autonomy_state = g_autonomy_state.load();
+    ui_state.control_mode_text = det_maker::ControlModeToString(g_autonomy_params.control_mode);
     ui_state.target_fresh = g_target_fresh.load();
     ui_state.target_age_s = g_target_age_s.load();
     ui_state.stable_marker_frames = g_stable_marker_frames.load();
@@ -287,11 +290,26 @@ bool loadParameters(ros::NodeHandle& nh,
                     int& height,
                     int& fps,
                     int& dictionary_id) {
+    std::string control_mode_text = "position";
     nh.param<std::string>("parameters/camera_source", camera_source, "6");
+    nh.param<std::string>("parameters/control_mode", control_mode_text, "position");
     nh.param<int>("parameters/width", width, 640);
     nh.param<int>("parameters/height", height, 480);
     nh.param<int>("parameters/fps", fps, 30);
     nh.param<int>("parameters/dictionary_id", dictionary_id, 16);
+
+    std::transform(control_mode_text.begin(),
+                   control_mode_text.end(),
+                   control_mode_text.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (control_mode_text == "position") {
+        g_autonomy_params.control_mode = det_maker::ControlMode::POSITION;
+    } else if (control_mode_text == "velocity") {
+        g_autonomy_params.control_mode = det_maker::ControlMode::VELOCITY;
+    } else {
+        ROS_ERROR("parameters/control_mode must be 'position' or 'velocity', got: %s", control_mode_text.c_str());
+        return false;
+    }
 
     nh.param<double>("parameters/marker_size_m", g_autonomy_params.marker_size_m, 0.18);
     nh.param<double>("parameters/max_reprojection_error_px", g_autonomy_params.max_reprojection_error_px, 8.0);
@@ -341,6 +359,8 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<double>("parameters/unaligned_descent_rate_mps", g_autonomy_params.unaligned_descent_rate_mps, 0.08);
     nh.param<double>("parameters/xy_position_gain", g_autonomy_params.xy_position_gain, 0.75);
     nh.param<double>("parameters/max_xy_step_m", g_autonomy_params.max_xy_step_m, 0.25);
+    nh.param<double>("parameters/xy_velocity_gain", g_autonomy_params.xy_velocity_gain, 0.75);
+    nh.param<double>("parameters/max_xy_velocity_mps", g_autonomy_params.max_xy_velocity_mps, 0.4);
     nh.param<bool>("parameters/yaw_control_enabled", g_autonomy_params.yaw_control_enabled, true);
     nh.param<double>("parameters/marker_yaw_offset_deg", g_autonomy_params.marker_yaw_offset_deg, 0.0);
     nh.param<double>("parameters/yaw_control_gain", g_autonomy_params.yaw_control_gain, 0.7);
@@ -453,6 +473,12 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.mission_handoff_radius_m,
              g_autonomy_params.search_height_m,
              g_autonomy_params.land_commit_height_m);
+    ROS_INFO("Control mode: %s xy_position_gain=%.2f max_xy_step=%.2fm xy_velocity_gain=%.2f max_xy_velocity=%.2fm/s",
+             det_maker::ControlModeToString(g_autonomy_params.control_mode).c_str(),
+             g_autonomy_params.xy_position_gain,
+             g_autonomy_params.max_xy_step_m,
+             g_autonomy_params.xy_velocity_gain,
+             g_autonomy_params.max_xy_velocity_mps);
     ROS_INFO("Yaw control: enabled=%s offset=%.1fdeg gain=%.2f max step=%.1fdeg engage_xy<=%.2fm stable_delta<=%.1fdeg hold>=%.2fs land threshold=%.1fdeg",
              g_autonomy_params.yaw_control_enabled ? "true" : "false",
              g_autonomy_params.marker_yaw_offset_deg,
@@ -651,7 +677,7 @@ void publishThread(double publish_rate, ros::ServiceClient& mode_client) {
         det_maker::StateMachineOutput sm_output;
         {
             std::lock_guard<std::mutex> lock(g_autonomy_sm_mutex);
-            sm_output = g_autonomy_sm.Step(sm_input, mode_client, g_position_pub);
+            sm_output = g_autonomy_sm.Step(sm_input, mode_client, g_position_pub, g_velocity_pub);
         }
 
         g_return_home_requested = sm_output.return_home_requested;
@@ -728,6 +754,7 @@ int run(int argc, char** argv) {
         nh.subscribe(g_autonomy_params.mission_waypoints_topic, 10, missionWaypointsCallback);
     ros::Subscriber lidar_sub = nh.subscribe(g_autonomy_params.lidar_topic, 10, lidarCallback);
     g_position_pub = nh.advertise<geometry_msgs::PoseStamped>("mavros/setpoint_position/local", 10);
+    g_velocity_pub = nh.advertise<geometry_msgs::TwistStamped>("mavros/setpoint_velocity/cmd_vel", 10);
     ros::AsyncSpinner spinner(2);
     spinner.start();
 
@@ -751,7 +778,7 @@ int run(int argc, char** argv) {
         }
         usleep(100000);
         if ((ros::Time::now() - wait_start).toSec() > 10.0) {
-            ROS_WARN("No pose data received within 10 seconds. Continuing, but position control may not work correctly.");
+            ROS_WARN("No pose data received within 10 seconds. Continuing, but orientation/local-frame features may be degraded.");
             break;
         }
     }

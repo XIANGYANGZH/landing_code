@@ -2,12 +2,13 @@
   # Detector and camera input
   dictionary_id: 16
   camera_source: "0"
+  control_mode: "position"   # "position" or "velocity"
   width: 640
   height: 480
   fps: 30
 
   # Visual landing pose estimation
-  marker_size_m: 0.14
+  marker_size_m: 0.17
   max_reprojection_error_px: 8.0
   min_pnp_depth_m: 0.05
   position_filter_alpha: 0.35
@@ -30,23 +31,23 @@
   #                    expressed in this marker's own in-plane frame (x right, y up on the printed marker)
   #   target_yaw_offset_deg: extra yaw correction from this marker's x-axis to the desired board yaw
   marker_layout:
-    - { id: 10, size_m: 0.14, target_offset_x_m:  0.19, target_offset_y_m: -0.19, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 11, size_m: 0.14, target_offset_x_m: -0.19, target_offset_y_m: -0.19, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 12, size_m: 0.14, target_offset_x_m:  0.19, target_offset_y_m:  0.19, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 13, size_m: 0.14, target_offset_x_m: -0.19, target_offset_y_m:  0.19, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 20, size_m: 0.07, target_offset_x_m:  0.075, target_offset_y_m: -0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 21, size_m: 0.07, target_offset_x_m: -0.075, target_offset_y_m: -0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 22, size_m: 0.07, target_offset_x_m:  0.075, target_offset_y_m:  0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 23, size_m: 0.07, target_offset_x_m: -0.075, target_offset_y_m:  0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-  camera_fx: 600.0
-  camera_fy: 600.0
-  camera_cx: -1.0          # -1 => use image center
-  camera_cy: -1.0          # -1 => use image center
-  camera_k1: 0.0
-  camera_k2: 0.0
-  camera_p1: 0.0
-  camera_p2: 0.0
-  camera_k3: 0.0
+    - { id: 10, size_m: 0.04, target_offset_x_m:  0.057, target_offset_y_m: -0.057, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 11, size_m: 0.04, target_offset_x_m: -0.057, target_offset_y_m: -0.057, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 12, size_m: 0.04, target_offset_x_m:  0.057, target_offset_y_m:  0.057, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 13, size_m: 0.04, target_offset_x_m: -0.057, target_offset_y_m:  0.057, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 20, size_m: 0.018, target_offset_x_m:  0.018, target_offset_y_m: -0.018, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 21, size_m: 0.018, target_offset_x_m: -0.018, target_offset_y_m: -0.018, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 22, size_m: 0.018, target_offset_x_m:  0.018, target_offset_y_m:  0.018, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 23, size_m: 0.018, target_offset_x_m: -0.018, target_offset_y_m:  0.018, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+  camera_fx: 572.497246
+  camera_fy: 575.449910
+  camera_cx: 237.434340          # -1 => use image center
+  camera_cy: 217.144435          # -1 => use image center
+  camera_k1: 0.11638331
+  camera_k2: 0.69312897
+  camera_p1: 0.00998481
+  camera_p2: -0.01929076
+  camera_k3: -2.78166154
 
   # Camera extrinsic (body FLU frame)
   camera_offset_x_m: 0.0
@@ -72,6 +73,8 @@
   unaligned_descent_rate_mps: 0.08
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
+  xy_velocity_gain: 0.75
+  max_xy_velocity_mps: 0.40
   yaw_control_enabled: true
   marker_yaw_offset_deg: 0.0
   yaw_control_gain: 0.7

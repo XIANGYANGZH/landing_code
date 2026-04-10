@@ -30,6 +30,11 @@ enum class AutonomyState {
     ABORTED
 };
 
+enum class ControlMode {
+    POSITION = 0,
+    VELOCITY
+};
+
 struct MarkerLayoutEntry {
     int id = -1;
     double size_m = 0.18;
@@ -43,6 +48,7 @@ struct MarkerLayoutEntry {
 };
 
 struct AutonomyParameters {
+    ControlMode control_mode = ControlMode::POSITION;
     double marker_size_m = 0.18;
     double max_reprojection_error_px = 8.0;
     double min_pnp_depth_m = 0.05;
@@ -88,6 +94,8 @@ struct AutonomyParameters {
     double unaligned_descent_rate_mps = 0.08;
     double xy_position_gain = 0.75;
     double max_xy_step_m = 0.25;
+    double xy_velocity_gain = 0.75;
+    double max_xy_velocity_mps = 0.4;
     bool yaw_control_enabled = true;
     double marker_yaw_offset_deg = 0.0;
     double yaw_control_gain = 0.7;
@@ -212,7 +220,8 @@ public:
 
     StateMachineOutput Step(const StateMachineInput& input,
                             ros::ServiceClient& mode_client,
-                            ros::Publisher& position_pub);
+                            ros::Publisher& position_pub,
+                            ros::Publisher& velocity_pub);
 
 private:
     bool RequestFlightMode(ros::ServiceClient& mode_client, const std::string& mode_name);
@@ -228,9 +237,16 @@ private:
     bool HasFreshExtendedState(const StateMachineInput& input) const;
     bool HasFreshTargetPose(const StateMachineInput& input) const;
     bool HasFreshTargetYaw(const StateMachineInput& input) const;
+    bool UseVelocityControl() const;
     bool IsFlightModeConfirmed(const StateMachineInput& input, const std::string& mode_name) const;
     bool IsMissionNearCompletion(const StateMachineInput& input) const;
     bool TryGetCurrentHeightMeters(const StateMachineInput& input, double& height_m) const;
+    geometry_msgs::TwistStamped MakeVelocityCommand(const geometry_msgs::Vector3& linear,
+                                                    double yaw_rate_rad_s) const;
+    void PublishHoldSetpoint(const StateMachineInput& input,
+                             ros::Publisher& position_pub,
+                             ros::Publisher& velocity_pub,
+                             StateMachineOutput& output);
 
     AutonomyParameters params_;
     DockTarget dock_target_;
@@ -241,6 +257,7 @@ private:
     geometry_msgs::PoseStamped search_anchor_pose_;
     bool search_anchor_valid_ = false;
     geometry_msgs::PoseStamped last_command_pose_;
+    geometry_msgs::TwistStamped last_command_twist_;
     bool last_command_valid_ = false;
     ros::Time land_commit_conditions_since_;
     ros::Time yaw_stable_since_;
@@ -254,6 +271,7 @@ private:
 };
 
 std::string AutonomyStateToString(AutonomyState state);
+std::string ControlModeToString(ControlMode mode);
 bool IsGpsFixUsable(const sensor_msgs::NavSatFix& msg);
 double ComputeGpsDistanceMeters(double lat1, double lon1, double lat2, double lon2);
 

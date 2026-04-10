@@ -186,6 +186,10 @@ bool AutonomyStateMachine::HasFreshTargetYaw(const StateMachineInput& input) con
            input.target.age_s <= params_.max_target_age_s;
 }
 
+bool AutonomyStateMachine::UseVelocityControl() const {
+    return params_.control_mode == ControlMode::VELOCITY;
+}
+
 bool AutonomyStateMachine::IsFlightModeConfirmed(const StateMachineInput& input, const std::string& mode_name) const {
     return HasFreshState(input) && input.current_state.mode == mode_name;
 }
@@ -208,7 +212,7 @@ bool AutonomyStateMachine::IsMissionNearCompletion(const StateMachineInput& inpu
 bool AutonomyStateMachine::TryGetCurrentHeightMeters(const StateMachineInput& input, double& height_m) const {
     if (HasFreshLidar(input) &&
         std::isfinite(input.current_lidar.range) &&
-        input.current_lidar.range >= input.current_lidar.min_range &&
+        input.current_lidar.range >= 0.15 &&
         input.current_lidar.range <= input.current_lidar.max_range) {
         height_m = input.current_lidar.range;
         return true;
@@ -231,9 +235,47 @@ bool AutonomyStateMachine::TryGetCurrentHeightMeters(const StateMachineInput& in
     return false;
 }
 
+geometry_msgs::TwistStamped AutonomyStateMachine::MakeVelocityCommand(const geometry_msgs::Vector3& linear,
+                                                                      double yaw_rate_rad_s) const {
+    geometry_msgs::TwistStamped velocity_cmd;
+    velocity_cmd.header.stamp = ros::Time::now();
+    velocity_cmd.header.frame_id = "map";
+    velocity_cmd.twist.linear = linear;
+    velocity_cmd.twist.angular.x = 0.0;
+    velocity_cmd.twist.angular.y = 0.0;
+    velocity_cmd.twist.angular.z = yaw_rate_rad_s;
+    return velocity_cmd;
+}
+
+void AutonomyStateMachine::PublishHoldSetpoint(const StateMachineInput& input,
+                                               ros::Publisher& position_pub,
+                                               ros::Publisher& velocity_pub,
+                                               StateMachineOutput& output) {
+    if (UseVelocityControl()) {
+        geometry_msgs::Vector3 zero_linear;
+        zero_linear.x = 0.0;
+        zero_linear.y = 0.0;
+        zero_linear.z = 0.0;
+        last_command_twist_ = MakeVelocityCommand(zero_linear, 0.0);
+        velocity_pub.publish(last_command_twist_);
+        last_command_valid_ = true;
+        output.published_command = true;
+        return;
+    }
+
+    geometry_msgs::PoseStamped hold_pose = input.current_pose;
+    hold_pose.header.stamp = ros::Time::now();
+    hold_pose.header.frame_id = "map";
+    position_pub.publish(hold_pose);
+    last_command_pose_ = hold_pose;
+    last_command_valid_ = true;
+    output.published_command = true;
+}
+
 StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                               ros::ServiceClient& mode_client,
-                                              ros::Publisher& position_pub) {
+                                              ros::Publisher& position_pub,
+                                              ros::Publisher& velocity_pub) {
     StateMachineOutput output;
     output.return_home_requested = input.return_home_requested;
     output.precision_landing_requested = input.precision_landing_requested;
@@ -377,16 +419,12 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
 
         case AutonomyState::PREPARE_OFFBOARD: {
-            if (!HasFreshPose(input)) {
+            if (!UseVelocityControl() && !HasFreshPose(input)) {
                 ROS_WARN_THROTTLE(1.0, "Cannot prepare OFFBOARD: local pose is stale or unavailable");
                 break;
             }
 
-            geometry_msgs::PoseStamped hold_pose = input.current_pose;
-            hold_pose.header.stamp = ros::Time::now();
-            hold_pose.header.frame_id = "map";
-            position_pub.publish(hold_pose);
-            output.published_command = true;
+            PublishHoldSetpoint(input, position_pub, velocity_pub, output);
 
             if (offboard_prepare_started_.isZero()) {
                 offboard_prepare_started_ = ros::Time::now();
@@ -402,34 +440,50 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
 
         case AutonomyState::SEARCH_MARKER: {
-            if (!HasFreshPose(input)) {
+            if (!UseVelocityControl() && !HasFreshPose(input)) {
                 ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh local pose");
                 break;
             }
-            if (!search_anchor_valid_) {
+            if (!UseVelocityControl() && !search_anchor_valid_) {
                 search_anchor_pose_ = input.current_pose;
                 search_anchor_valid_ = true;
             }
 
-            geometry_msgs::PoseStamped desired_pose = input.current_pose;
-            desired_pose.header.stamp = ros::Time::now();
-            desired_pose.header.frame_id = "map";
-            desired_pose.pose.position.x = search_anchor_pose_.pose.position.x;
-            desired_pose.pose.position.y = search_anchor_pose_.pose.position.y;
-
             double current_height = 0.0;
             const bool height_available = TryGetCurrentHeightMeters(input, current_height);
-            if (!height_available) {
-                ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh height source");
-            } else if (current_height > params_.search_height_m) {
-                desired_pose.pose.position.z -= params_.search_descent_rate_mps / input.publish_rate;
-            }
-            desired_pose.pose.position.z = std::max(0.1, desired_pose.pose.position.z);
+            if (UseVelocityControl()) {
+                geometry_msgs::Vector3 linear_cmd;
+                linear_cmd.x = 0.0;
+                linear_cmd.y = 0.0;
+                linear_cmd.z = 0.0;
+                if (!height_available) {
+                    ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh height source");
+                } else if (current_height > params_.search_height_m) {
+                    linear_cmd.z = -params_.search_descent_rate_mps;
+                }
 
-            position_pub.publish(desired_pose);
-            output.published_command = true;
-            last_command_pose_ = desired_pose;
-            last_command_valid_ = true;
+                last_command_twist_ = MakeVelocityCommand(linear_cmd, 0.0);
+                velocity_pub.publish(last_command_twist_);
+                output.published_command = true;
+                last_command_valid_ = true;
+            } else {
+                geometry_msgs::PoseStamped desired_pose = input.current_pose;
+                desired_pose.header.stamp = ros::Time::now();
+                desired_pose.header.frame_id = "map";
+                desired_pose.pose.position.x = search_anchor_pose_.pose.position.x;
+                desired_pose.pose.position.y = search_anchor_pose_.pose.position.y;
+                if (!height_available) {
+                    ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh height source");
+                } else if (current_height > params_.search_height_m) {
+                    desired_pose.pose.position.z -= params_.search_descent_rate_mps / input.publish_rate;
+                }
+                desired_pose.pose.position.z = std::max(0.1, desired_pose.pose.position.z);
+
+                position_pub.publish(desired_pose);
+                output.published_command = true;
+                last_command_pose_ = desired_pose;
+                last_command_valid_ = true;
+            }
 
             if (HasFreshTargetPose(input)) {
                 last_marker_seen_ = ros::Time::now();
@@ -444,7 +498,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
 
         case AutonomyState::VISUAL_DESCENT: {
-            if (HasFreshTargetPose(input) && HasFreshPose(input)) {
+            if (HasFreshTargetPose(input) && (UseVelocityControl() || HasFreshPose(input))) {
                 last_marker_seen_ = ros::Time::now();
                 stable_marker_frames_ = std::min(stable_marker_frames_ + 1, params_.stable_detection_frames * 4);
 
@@ -465,6 +519,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 double yaw_gate_hold_s = 0.0;
                 if (params_.yaw_control_enabled &&
                     HasFreshTargetYaw(input) &&
+                    HasFreshPose(input) &&
                     horizontal_error <= params_.yaw_control_engage_xy_threshold_m) {
                     const double stable_delta_rad = DegToRad(params_.yaw_control_stable_delta_deg);
                     const bool yaw_measurement_continuous =
@@ -505,36 +560,66 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 output.yaw_gate_ready = yaw_gate_ready;
                 output.yaw_gate_hold_s = yaw_gate_hold_s;
 
-                geometry_msgs::PoseStamped desired_pose = input.current_pose;
-                desired_pose.header.stamp = now;
-                desired_pose.header.frame_id = "map";
-                desired_pose.pose.position.x += local_step.x;
-                desired_pose.pose.position.y += local_step.y;
-
                 const double descent_rate = horizontal_error <= params_.xy_align_descent_threshold_m
                     ? params_.aligned_descent_rate_mps
                     : params_.unaligned_descent_rate_mps;
-                if (height_available) {
-                    desired_pose.pose.position.z -= descent_rate / input.publish_rate;
-                } else {
-                    ROS_WARN_THROTTLE(1.0, "VISUAL_DESCENT waiting for fresh height source, freezing descent");
-                }
-                desired_pose.pose.position.z = std::max(0.1, desired_pose.pose.position.z);
-                desired_pose.pose.orientation = input.current_pose.pose.orientation;
-                if (yaw_gate_ready) {
-                    const double current_yaw = GetYawFromQuaternion(input.current_pose.pose.orientation);
-                    const double yaw_step_limit = DegToRad(params_.max_yaw_step_deg);
-                    const double yaw_step = std::clamp(
-                        input.target.yaw_error_rad * params_.yaw_control_gain,
-                        -yaw_step_limit,
-                        yaw_step_limit);
-                    desired_pose.pose.orientation = QuaternionFromYaw(current_yaw + yaw_step);
-                }
+                if (UseVelocityControl()) {
+                    geometry_msgs::Vector3 linear_cmd;
+                    linear_cmd.x = std::clamp(local_step.x * params_.xy_velocity_gain,
+                                              -params_.max_xy_velocity_mps,
+                                              params_.max_xy_velocity_mps);
+                    linear_cmd.y = std::clamp(local_step.y * params_.xy_velocity_gain,
+                                              -params_.max_xy_velocity_mps,
+                                              params_.max_xy_velocity_mps);
+                    linear_cmd.z = 0.0;
+                    if (height_available) {
+                        linear_cmd.z = -descent_rate;
+                    } else {
+                        ROS_WARN_THROTTLE(1.0, "VISUAL_DESCENT waiting for fresh height source, freezing descent");
+                    }
 
-                position_pub.publish(desired_pose);
-                output.published_command = true;
-                last_command_pose_ = desired_pose;
-                last_command_valid_ = true;
+                    double yaw_rate_cmd = 0.0;
+                    if (yaw_gate_ready) {
+                        const double yaw_rate_limit = DegToRad(params_.max_yaw_step_deg);
+                        yaw_rate_cmd = std::clamp(
+                            input.target.yaw_error_rad * params_.yaw_control_gain,
+                            -yaw_rate_limit,
+                            yaw_rate_limit);
+                    }
+
+                    last_command_twist_ = MakeVelocityCommand(linear_cmd, yaw_rate_cmd);
+                    velocity_pub.publish(last_command_twist_);
+                    output.published_command = true;
+                    last_command_valid_ = true;
+                } else {
+                    geometry_msgs::PoseStamped desired_pose = input.current_pose;
+                    desired_pose.header.stamp = now;
+                    desired_pose.header.frame_id = "map";
+                    desired_pose.pose.position.x += local_step.x;
+                    desired_pose.pose.position.y += local_step.y;
+
+                    if (height_available) {
+                        desired_pose.pose.position.z -= descent_rate / input.publish_rate;
+                    } else {
+                        ROS_WARN_THROTTLE(1.0, "VISUAL_DESCENT waiting for fresh height source, freezing descent");
+                    }
+                    desired_pose.pose.position.z = std::max(0.1, desired_pose.pose.position.z);
+                    desired_pose.pose.orientation = input.current_pose.pose.orientation;
+                    if (yaw_gate_ready) {
+                        const double current_yaw = GetYawFromQuaternion(input.current_pose.pose.orientation);
+                        const double yaw_step_limit = DegToRad(params_.max_yaw_step_deg);
+                        const double yaw_step = std::clamp(
+                            input.target.yaw_error_rad * params_.yaw_control_gain,
+                            -yaw_step_limit,
+                            yaw_step_limit);
+                        desired_pose.pose.orientation = QuaternionFromYaw(current_yaw + yaw_step);
+                    }
+
+                    position_pub.publish(desired_pose);
+                    output.published_command = true;
+                    last_command_pose_ = desired_pose;
+                    last_command_valid_ = true;
+                }
 
                 ROS_INFO_THROTTLE(0.5,
                     "Visual descent: body err=(%.2f, %.2f, %.2f)m height=%.2fm reproj=%.2f age=%.3fs yaw_gate=%s",
@@ -551,7 +636,6 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                      !yaw_gate_ready ||
                      !HasFreshTargetYaw(input) ||
                      std::abs(input.target.yaw_error_rad) <= DegToRad(params_.yaw_align_land_threshold_deg));
-
                 bool velocity_stable = false;
                 double horizontal_speed = std::numeric_limits<double>::infinity();
                 double vertical_speed = std::numeric_limits<double>::infinity();
@@ -572,22 +656,24 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         vertical_speed <= params_.land_commit_max_vertical_speed_mps &&
                         yaw_rate_abs <= DegToRad(params_.land_commit_max_yaw_rate_deg_s);
                 }
-
+                // Relaxed LAND_COMMIT gate for indoor bring-up:
+                // only require fresh height and stable visual detection.
+                //
+                // Keep the stricter XY / yaw / velocity checks below as comments,
+                // so we can restore the full gate later if needed.
                 const bool land_commit_window_ok =
-                    horizontal_error <= params_.xy_align_land_threshold_m &&
-                    yaw_aligned &&
-                    height_available &&
-                    current_height <= params_.land_commit_height_m &&
-                    stable_marker_frames_ >= params_.stable_detection_frames &&
-                    velocity_stable;
-
-                const bool land_commit_geometry_ready =
-                    horizontal_error <= params_.xy_align_land_threshold_m &&
-                    yaw_aligned &&
                     height_available &&
                     current_height <= params_.land_commit_height_m &&
                     stable_marker_frames_ >= params_.stable_detection_frames;
-
+                    // horizontal_error <= params_.xy_align_land_threshold_m &&
+                    // yaw_aligned &&
+                    // velocity_stable;
+                const bool land_commit_geometry_ready =
+                    height_available;
+                    // current_height <= params_.land_commit_height_m &&
+                    // stable_marker_frames_ >= params_.stable_detection_frames &&
+                    // horizontal_error <= params_.xy_align_land_threshold_m &&
+                    // yaw_aligned;
                 if (land_commit_window_ok) {
                     if (land_commit_conditions_since_.isZero()) {
                         land_commit_conditions_since_ = ros::Time::now();
@@ -619,20 +705,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     }
                 } else {
                     if (land_commit_geometry_ready) {
-                        if (!HasFreshVelocity(input)) {
-                            output.land_commit_gate_text = "Land gate: blocked waiting velocity";
-                            ROS_WARN_THROTTLE(1.0, "AUTO.LAND hold gate waiting for velocity topic");
-                        } else {
-                            output.land_commit_gate_text = "Land gate: blocked by speed";
-                            ROS_INFO_THROTTLE(0.5,
-                                "AUTO.LAND hold gate blocked: vxy=%.3fm/s (<=%.3f) vz=%.3fm/s (<=%.3f) yaw_rate=%.2fdeg/s (<=%.2f)",
-                                horizontal_speed,
-                                params_.land_commit_max_horizontal_speed_mps,
-                                vertical_speed,
-                                params_.land_commit_max_vertical_speed_mps,
-                                yaw_rate_abs * kRadToDeg,
-                                params_.land_commit_max_yaw_rate_deg_s);
-                        }
+                        output.land_commit_gate_text = "Land gate: waiting stable target / height";
                     } else if (!height_available) {
                         output.land_commit_gate_text = "Land gate: blocked waiting lidar";
                     }
@@ -645,13 +718,23 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 yaw_stable_since_ = ros::Time(0);
                 last_yaw_measurement_time_ = ros::Time(0);
                 yaw_control_active_ = false;
-                geometry_msgs::PoseStamped hold_pose = last_command_pose_;
-                hold_pose.header.stamp = ros::Time::now();
-                if (HasFreshPose(input)) {
-                    hold_pose.pose.position.z = std::max(0.1, input.current_pose.pose.position.z);
+                if (UseVelocityControl()) {
+                    geometry_msgs::Vector3 zero_linear;
+                    zero_linear.x = 0.0;
+                    zero_linear.y = 0.0;
+                    zero_linear.z = 0.0;
+                    last_command_twist_ = MakeVelocityCommand(zero_linear, 0.0);
+                    velocity_pub.publish(last_command_twist_);
+                    output.published_command = true;
+                } else {
+                    geometry_msgs::PoseStamped hold_pose = last_command_pose_;
+                    hold_pose.header.stamp = ros::Time::now();
+                    if (HasFreshPose(input)) {
+                        hold_pose.pose.position.z = std::max(0.1, input.current_pose.pose.position.z);
+                    }
+                    position_pub.publish(hold_pose);
+                    output.published_command = true;
                 }
-                position_pub.publish(hold_pose);
-                output.published_command = true;
             } else {
                 stable_marker_frames_ = 0;
                 land_commit_conditions_since_ = ros::Time(0);
@@ -705,6 +788,16 @@ std::string AutonomyStateToString(AutonomyState state) {
         case AutonomyState::LAND_COMMIT: return "LandCommit";
         case AutonomyState::LANDED: return "Landed";
         case AutonomyState::ABORTED: return "Aborted";
+    }
+    return "Unknown";
+}
+
+std::string ControlModeToString(ControlMode mode) {
+    switch (mode) {
+        case ControlMode::POSITION:
+            return "Position";
+        case ControlMode::VELOCITY:
+            return "Velocity";
     }
     return "Unknown";
 }

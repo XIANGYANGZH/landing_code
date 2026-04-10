@@ -88,6 +88,7 @@ struct TargetInfo {
 struct VisionUiState {
     bool publishing_enabled = false;
     AutonomyState autonomy_state = AutonomyState::IDLE;
+    std::string control_mode_text = "Position";
     bool pose_received = false;
     geometry_msgs::PoseStamped current_pose;
     bool target_fresh = false;
