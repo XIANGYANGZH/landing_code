@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<launch>
+  <rosparam file="$(find det_maker)/config/config.yaml" command="load" />
+  <node pkg="det_maker" type="det_maker_node" name="det_maker_node" output="screen">
+  </node>
+</launch>

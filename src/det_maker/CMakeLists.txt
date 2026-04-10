@@ -1,0 +1,77 @@
+﻿cmake_minimum_required(VERSION 3.10)
+project(det_maker)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_BUILD_TYPE Release)
+add_definitions(-DAPI_EXPORTS)
+
+include_directories("/usr/include/eigen3")
+
+find_package(OpenCV REQUIRED)
+find_package(catkin REQUIRED COMPONENTS
+    roscpp
+    mavros_msgs
+    geometry_msgs
+    nav_msgs
+    sensor_msgs
+    tf2
+    tf2_geometry_msgs
+    roslib
+)
+find_package(realsense2 QUIET)
+
+if(realsense2_FOUND)
+    message(STATUS "RealSense2 SDK found; enabling RealSense camera backend.")
+else()
+    message(WARNING "RealSense2 SDK not found; building without RealSense camera backend.")
+endif()
+
+catkin_package(
+    CATKIN_DEPENDS roscpp std_msgs mavros_msgs geometry_msgs nav_msgs sensor_msgs tf2 tf2_geometry_msgs roslib
+)
+
+include_directories(
+    ${OpenCV_INCLUDE_DIRS}
+    ${catkin_INCLUDE_DIRS}
+    ${PROJECT_SOURCE_DIR}/aruco/include
+    ${PROJECT_SOURCE_DIR}/bytetrack/include
+    ${PROJECT_SOURCE_DIR}/include
+)
+
+if(realsense2_FOUND)
+    include_directories(${realsense2_INCLUDE_DIR})
+endif()
+
+file(GLOB_RECURSE ARUCO_SOURCES
+    ${PROJECT_SOURCE_DIR}/aruco/src/*.cpp
+)
+file(GLOB_RECURSE BYTETRACK_SOURCES
+    ${PROJECT_SOURCE_DIR}/bytetrack/src/*.cpp
+)
+
+set(MAIN_SOURCE
+    ${PROJECT_SOURCE_DIR}/src/main.cpp
+    ${PROJECT_SOURCE_DIR}/src/camera.cpp
+    ${PROJECT_SOURCE_DIR}/src/autonomy_state_machine.cpp
+    ${PROJECT_SOURCE_DIR}/src/landing_vision_pipeline.cpp
+)
+
+add_executable(det_maker_node
+    ${MAIN_SOURCE}
+    ${ARUCO_SOURCES}
+    ${BYTETRACK_SOURCES}
+)
+
+if(realsense2_FOUND)
+    target_compile_definitions(det_maker_node PRIVATE HAVE_REALSENSE2)
+endif()
+
+target_link_libraries(det_maker_node
+    ${OpenCV_LIBS}
+    ${catkin_LIBRARIES}
+)
+
+if(realsense2_FOUND)
+    target_link_libraries(det_maker_node ${realsense2_LIBRARY})
+endif()

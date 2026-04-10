@@ -1,0 +1,711 @@
+﻿#include "landing_vision_pipeline.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <string>
+
+#include <tf2/LinearMath/Matrix3x3.h>
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.h>
+
+namespace det_maker {
+
+void LandingVisionPipeline::SetParameters(const AutonomyParameters& params) {
+    params_ = params;
+    ResetFilterState();
+}
+
+void LandingVisionPipeline::BuildCameraModel(int width, int height) {
+    const double cx = params_.camera_cx >= 0.0 ? params_.camera_cx : width / 2.0;
+    const double cy = params_.camera_cy >= 0.0 ? params_.camera_cy : height / 2.0;
+
+    camera_matrix_ = (cv::Mat_<double>(3, 3) <<
+        params_.camera_fx, 0.0, cx,
+        0.0, params_.camera_fy, cy,
+        0.0, 0.0, 1.0);
+    dist_coeffs_ = (cv::Mat_<double>(1, 5) <<
+        params_.camera_k1,
+        params_.camera_k2,
+        params_.camera_p1,
+        params_.camera_p2,
+        params_.camera_k3);
+    body_from_camera_ = BuildBodyFromCameraRotation();
+    ResetFilterState();
+}
+
+void LandingVisionPipeline::UpdateTracks(const std::vector<STrack>& tracks) {
+    current_tracks_ = tracks;
+}
+
+void LandingVisionPipeline::ToggleMouseSelection() {
+    use_mouse_selection_ = !use_mouse_selection_;
+    ResetFilterState();
+}
+
+void LandingVisionPipeline::ClearSelection() {
+    selected_track_id_ = -1;
+    ResetFilterState();
+}
+
+bool LandingVisionPipeline::MouseSelectionEnabled() const {
+    return use_mouse_selection_;
+}
+
+int LandingVisionPipeline::SelectedTrackId() const {
+    return selected_track_id_;
+}
+
+TargetInfo LandingVisionPipeline::BuildTargetInfo(
+    const std::vector<ArucoDetection>& detections,
+    const geometry_msgs::PoseStamped& current_pose) {
+    TargetInfo info;
+    if (detections.empty()) {
+        return info;
+    }
+
+    const int detection_index = FindControlledDetectionIndex(detections);
+    if (detection_index < 0) {
+        return info;
+    }
+
+    const auto& detection = detections[detection_index];
+    info = TargetInfo(detection.id, BuildBoundingBox(detection));
+    if (use_mouse_selection_ && selected_track_id_ >= 0) {
+        info.track_id = selected_track_id_;
+    }
+    info.marker_area = detection.area;
+    EstimateMarkerRelativePose(detection, current_pose, info);
+    info.UpdateTimestamp();
+    return info;
+}
+
+cv::Mat LandingVisionPipeline::DrawUI(const cv::Mat& image,
+                                      const TargetInfo& info,
+                                      int frame,
+                                      float fps,
+                                      float publish_fps,
+                                      const VisionUiState& ui_state) const {
+    cv::Mat display = image.clone();
+
+    for (const auto& track : current_tracks_) {
+        if (track.tlwh[2] * track.tlwh[3] <= 20.0f) {
+            continue;
+        }
+
+        const cv::Scalar color = (track.track_id == selected_track_id_)
+            ? cv::Scalar(0, 255, 255)
+            : cv::Scalar(255, 0, 0);
+        cv::rectangle(display,
+                      cv::Rect(static_cast<int>(track.tlwh[0]),
+                               static_cast<int>(track.tlwh[1]),
+                               static_cast<int>(track.tlwh[2]),
+                               static_cast<int>(track.tlwh[3])),
+                      color,
+                      2);
+        cv::putText(display,
+                    std::to_string(track.track_id),
+                    cv::Point(track.tlwh[0], track.tlwh[1] - 5),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(0, 0, 255),
+                    1);
+    }
+
+    if (info.valid) {
+        cv::rectangle(display,
+                      cv::Rect(static_cast<int>(info.bbox.x),
+                               static_cast<int>(info.bbox.y),
+                               static_cast<int>(info.bbox.width),
+                               static_cast<int>(info.bbox.height)),
+                      cv::Scalar(0, 255, 255),
+                      3);
+        cv::putText(display,
+                    cv::format("Target ID: %d Marker: %d", info.track_id, info.marker_id),
+                    cv::Point(10, 40),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(255, 255, 0),
+                    1);
+    } else {
+        cv::putText(display,
+                    "No Target",
+                    cv::Point(10, 40),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(0, 0, 255),
+                    1);
+    }
+
+    cv::putText(display,
+                cv::format("Frame: %d FPS: %.1f Pub: %.1f", frame, fps, publish_fps),
+                cv::Point(10, 20),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                cv::Scalar(0, 255, 0),
+                1);
+
+    const std::string autonomy_text = "Autonomy: " + AutonomyStateToString(ui_state.autonomy_state);
+    cv::putText(display,
+                autonomy_text,
+                cv::Point(10, 80),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                cv::Scalar(255, 255, 0),
+                1);
+
+    const std::string publishing_text = ui_state.publishing_enabled
+        ? "Publishing: Enabled"
+        : "Publishing: Disabled";
+    cv::putText(display,
+                publishing_text,
+                cv::Point(10, 100),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                ui_state.publishing_enabled ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 0, 255),
+                1);
+
+    const std::string selection_text = use_mouse_selection_
+        ? (selected_track_id_ >= 0
+            ? cv::format("Selection: Mouse Track %d", selected_track_id_)
+            : "Selection: Mouse Track (pending click)")
+        : "Selection: Largest Marker";
+    cv::putText(display,
+                selection_text,
+                cv::Point(10, 120),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                cv::Scalar(255, 255, 255),
+                1);
+
+    if (ui_state.pose_received) {
+        cv::putText(display,
+                    cv::format("UAV Pos: (%.3f, %.3f, %.3f)",
+                               ui_state.current_pose.pose.position.x,
+                               ui_state.current_pose.pose.position.y,
+                               ui_state.current_pose.pose.position.z),
+                    cv::Point(10, 60),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(0, 255, 0),
+                    1);
+    }
+
+    if (info.pose_valid) {
+        cv::putText(display,
+                    cv::format("Body err: (%.2f, %.2f, %.2f)m reproj=%.2fpx",
+                               info.relative_body.x,
+                               info.relative_body.y,
+                               info.relative_body.z,
+                               info.reprojection_error),
+                    cv::Point(10, 140),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(0, 255, 255),
+                    1);
+    }
+
+    if (info.yaw_valid) {
+        cv::putText(display,
+                    cv::format("Yaw err: %.1f deg  Marker yaw: %.1f deg",
+                               info.yaw_error_rad * 180.0 / CV_PI,
+                               info.marker_yaw_local_rad * 180.0 / CV_PI),
+                    cv::Point(10, 160),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(255, 255, 0),
+                    1);
+    }
+
+    if (!params_.marker_layout.empty()) {
+        std::string board_text = "Board center: waiting marker";
+        if (info.valid) {
+            const MarkerLayoutEntry* layout = FindMarkerLayout(info.marker_id);
+            if (layout != nullptr) {
+                board_text = cv::format("Board center via marker %d (%.0fmm)",
+                                        info.marker_id,
+                                        layout->size_m * 1000.0);
+            } else {
+                board_text = cv::format("Board center via marker %d", info.marker_id);
+            }
+        }
+        cv::putText(display,
+                    board_text,
+                    cv::Point(10, 180),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    cv::Scalar(0, 200, 255),
+                    1);
+    }
+
+    const std::string freshness_text = std::isfinite(ui_state.target_age_s)
+        ? cv::format("Target freshness: %s age=%.3fs",
+                     ui_state.target_fresh ? "fresh" : "stale",
+                     ui_state.target_age_s)
+        : "Target freshness: stale age=n/a";
+    cv::putText(display,
+                freshness_text,
+                cv::Point(10, params_.marker_layout.empty() ? 180 : 200),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                ui_state.target_fresh ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 165, 255),
+                1);
+
+    const int stable_required = std::max(ui_state.stable_detection_frames_required, 0);
+    const std::string stable_text = cv::format("Stable frames: %d / %d",
+                                               ui_state.stable_marker_frames,
+                                               stable_required);
+    cv::putText(display,
+                stable_text,
+                cv::Point(10, params_.marker_layout.empty() ? 200 : 220),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                ui_state.target_fresh ? cv::Scalar(255, 255, 255) : cv::Scalar(180, 180, 180),
+                1);
+
+    if (params_.yaw_control_enabled) {
+        const std::string yaw_gate_text = cv::format("Yaw gate: %s hold=%.2fs",
+                                                     ui_state.yaw_gate_ready ? "ready" : "hold",
+                                                     ui_state.yaw_gate_hold_s);
+        cv::putText(display,
+                    yaw_gate_text,
+                    cv::Point(10, params_.marker_layout.empty() ? 220 : 240),
+                    cv::FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    ui_state.yaw_gate_ready ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 200, 255),
+                    1);
+    }
+
+    cv::putText(display,
+                ui_state.land_commit_gate_text,
+                cv::Point(10, params_.marker_layout.empty() ? 240 : 260),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.5,
+                ui_state.land_commit_gate_text.find("ready") != std::string::npos
+                    ? cv::Scalar(0, 255, 0)
+                    : (ui_state.land_commit_gate_text.find("blocked") != std::string::npos
+                        ? cv::Scalar(0, 165, 255)
+                        : cv::Scalar(220, 220, 220)),
+                1);
+
+    return display;
+}
+
+void LandingVisionPipeline::HandleMouse(int event, int x, int y) {
+    if (!use_mouse_selection_ || event != cv::EVENT_LBUTTONDOWN) {
+        return;
+    }
+
+    for (const auto& track : current_tracks_) {
+        if (track.tlwh[2] * track.tlwh[3] <= 20.0f) {
+            continue;
+        }
+
+        if (IsPointInRect(x, y, track.tlwh[0], track.tlwh[1], track.tlwh[2], track.tlwh[3])) {
+            if (selected_track_id_ != track.track_id) {
+                ResetFilterState();
+            }
+            selected_track_id_ = track.track_id;
+            std::cout << "Select target track ID: " << selected_track_id_ << std::endl;
+            return;
+        }
+    }
+
+    selected_track_id_ = -1;
+    ResetFilterState();
+    std::cout << "No target selected" << std::endl;
+}
+
+void LandingVisionPipeline::MouseCallbackBridge(int event, int x, int y, int flags, void* userdata) {
+    (void)flags;
+    if (userdata == nullptr) {
+        return;
+    }
+
+    auto* pipeline = static_cast<LandingVisionPipeline*>(userdata);
+    pipeline->HandleMouse(event, x, y);
+}
+
+double LandingVisionPipeline::DegToRad(double deg) {
+    return deg * CV_PI / 180.0;
+}
+
+double LandingVisionPipeline::WrapAngleRad(double angle_rad) {
+    while (angle_rad > CV_PI) {
+        angle_rad -= 2.0 * CV_PI;
+    }
+    while (angle_rad < -CV_PI) {
+        angle_rad += 2.0 * CV_PI;
+    }
+    return angle_rad;
+}
+
+double LandingVisionPipeline::GetYawFromQuaternion(const geometry_msgs::Quaternion& orientation) {
+    tf2::Quaternion quaternion;
+    tf2::fromMsg(orientation, quaternion);
+    double roll = 0.0;
+    double pitch = 0.0;
+    double yaw = 0.0;
+    tf2::Matrix3x3(quaternion).getRPY(roll, pitch, yaw);
+    return yaw;
+}
+
+bool LandingVisionPipeline::IsPointInRect(int x, int y, float rx, float ry, float rw, float rh) {
+    return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+}
+
+geometry_msgs::Point LandingVisionPipeline::RotateBodyToLocal(
+    const geometry_msgs::Point& point_body,
+    const geometry_msgs::Quaternion& orientation_local_from_body) {
+    tf2::Quaternion quaternion;
+    tf2::fromMsg(orientation_local_from_body, quaternion);
+    const tf2::Matrix3x3 rotation_local_from_body(quaternion);
+    const tf2::Vector3 body_vector(point_body.x, point_body.y, point_body.z);
+    const tf2::Vector3 local_vector = rotation_local_from_body * body_vector;
+
+    geometry_msgs::Point result;
+    result.x = local_vector.x();
+    result.y = local_vector.y();
+    result.z = local_vector.z();
+    return result;
+}
+
+cv::Matx33d LandingVisionPipeline::CreateDownwardCameraRotation() {
+    return cv::Matx33d(
+        0.0, -1.0,  0.0,
+       -1.0,  0.0,  0.0,
+        0.0,  0.0, -1.0);
+}
+
+cv::Rect_<float> LandingVisionPipeline::BuildBoundingBox(const ArucoDetection& detection) {
+    float min_x = detection.corners[0].x;
+    float max_x = detection.corners[0].x;
+    float min_y = detection.corners[0].y;
+    float max_y = detection.corners[0].y;
+
+    for (const auto& corner : detection.corners) {
+        min_x = std::min(min_x, corner.x);
+        max_x = std::max(max_x, corner.x);
+        min_y = std::min(min_y, corner.y);
+        max_y = std::max(max_y, corner.y);
+    }
+
+    return cv::Rect_<float>(min_x, min_y, max_x - min_x, max_y - min_y);
+}
+
+double LandingVisionPipeline::ComputeIoU(const cv::Rect2f& a, const cv::Rect2f& b) {
+    const float intersection_x1 = std::max(a.x, b.x);
+    const float intersection_y1 = std::max(a.y, b.y);
+    const float intersection_x2 = std::min(a.x + a.width, b.x + b.width);
+    const float intersection_y2 = std::min(a.y + a.height, b.y + b.height);
+
+    const float intersection_w = std::max(0.0f, intersection_x2 - intersection_x1);
+    const float intersection_h = std::max(0.0f, intersection_y2 - intersection_y1);
+    const float intersection_area = intersection_w * intersection_h;
+    const float union_area = a.area() + b.area() - intersection_area;
+    if (union_area <= 1e-6f) {
+        return 0.0;
+    }
+
+    return intersection_area / union_area;
+}
+
+cv::Matx33d LandingVisionPipeline::BuildBodyFromCameraRotation() const {
+    const cv::Matx33d default_rotation = CreateDownwardCameraRotation();
+
+    tf2::Quaternion correction_q;
+    correction_q.setRPY(
+        DegToRad(params_.camera_mount_roll_deg),
+        DegToRad(params_.camera_mount_pitch_deg),
+        DegToRad(params_.camera_mount_yaw_deg));
+    const tf2::Matrix3x3 correction_tf(correction_q);
+
+    const cv::Matx33d correction(
+        correction_tf[0][0], correction_tf[0][1], correction_tf[0][2],
+        correction_tf[1][0], correction_tf[1][1], correction_tf[1][2],
+        correction_tf[2][0], correction_tf[2][1], correction_tf[2][2]);
+
+    return correction * default_rotation;
+}
+
+const MarkerLayoutEntry* LandingVisionPipeline::FindMarkerLayout(int marker_id) const {
+    for (const auto& entry : params_.marker_layout) {
+        if (entry.id == marker_id) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+bool LandingVisionPipeline::IsMarkerAllowed(int marker_id) const {
+    return params_.marker_layout.empty() || FindMarkerLayout(marker_id) != nullptr;
+}
+
+double LandingVisionPipeline::GetMarkerSizeMeters(int marker_id) const {
+    const MarkerLayoutEntry* layout = FindMarkerLayout(marker_id);
+    if (layout != nullptr && layout->size_m > 1e-6) {
+        return layout->size_m;
+    }
+    return params_.marker_size_m;
+}
+
+int LandingVisionPipeline::FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections) const {
+    if (!use_mouse_selection_) {
+        double max_area = 0.0;
+        int max_index = -1;
+        for (size_t i = 0; i < detections.size(); ++i) {
+            if (!IsMarkerAllowed(detections[i].id)) {
+                continue;
+            }
+            if (detections[i].area > max_area) {
+                max_area = detections[i].area;
+                max_index = static_cast<int>(i);
+            }
+        }
+        return max_index;
+    }
+    if (selected_track_id_ < 0) {
+        return -1;
+    }
+
+    const STrack* selected_track = nullptr;
+    for (const auto& track : current_tracks_) {
+        if (track.track_id == selected_track_id_ && track.tlwh[2] * track.tlwh[3] > 20.0f) {
+            selected_track = &track;
+            break;
+        }
+    }
+    if (selected_track == nullptr) {
+        return -1;
+    }
+
+    const cv::Rect2f track_box(selected_track->tlwh[0],
+                               selected_track->tlwh[1],
+                               selected_track->tlwh[2],
+                               selected_track->tlwh[3]);
+
+    int best_index = -1;
+    double best_iou = 0.0;
+    for (size_t i = 0; i < detections.size(); ++i) {
+        if (!IsMarkerAllowed(detections[i].id)) {
+            continue;
+        }
+        const cv::Rect2f detection_box = BuildBoundingBox(detections[i]);
+        const double iou = ComputeIoU(track_box, detection_box);
+        if (iou > best_iou) {
+            best_iou = iou;
+            best_index = static_cast<int>(i);
+        }
+    }
+
+    if (best_index >= 0 && best_iou > 0.05) {
+        return best_index;
+    }
+
+    for (size_t i = 0; i < detections.size(); ++i) {
+        if (!IsMarkerAllowed(detections[i].id)) {
+            continue;
+        }
+        if (IsPointInRect(static_cast<int>(detections[i].center.x),
+                          static_cast<int>(detections[i].center.y),
+                          track_box.x,
+                          track_box.y,
+                          track_box.width,
+                          track_box.height)) {
+            return static_cast<int>(i);
+        }
+    }
+
+    return -1;
+}
+
+void LandingVisionPipeline::ResetFilterState() {
+    filter_initialized_ = false;
+    filtered_marker_id_ = -1;
+    filtered_relative_body_.x = 0.0;
+    filtered_relative_body_.y = 0.0;
+    filtered_relative_body_.z = 0.0;
+    filtered_marker_yaw_local_rad_ = 0.0;
+    last_filter_update_time_ = ros::Time(0);
+}
+
+geometry_msgs::Point LandingVisionPipeline::FilterPoint(const geometry_msgs::Point& raw_point) {
+    const double alpha = std::clamp(params_.position_filter_alpha, 0.0, 1.0);
+    filtered_relative_body_.x = alpha * raw_point.x + (1.0 - alpha) * filtered_relative_body_.x;
+    filtered_relative_body_.y = alpha * raw_point.y + (1.0 - alpha) * filtered_relative_body_.y;
+    filtered_relative_body_.z = alpha * raw_point.z + (1.0 - alpha) * filtered_relative_body_.z;
+    return filtered_relative_body_;
+}
+
+double LandingVisionPipeline::FilterAngle(double raw_angle_rad) {
+    const double alpha = std::clamp(params_.yaw_filter_alpha, 0.0, 1.0);
+    filtered_marker_yaw_local_rad_ = WrapAngleRad(
+        filtered_marker_yaw_local_rad_ + alpha * WrapAngleRad(raw_angle_rad - filtered_marker_yaw_local_rad_));
+    return filtered_marker_yaw_local_rad_;
+}
+
+bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& detection,
+                                                       const geometry_msgs::PoseStamped& current_pose,
+                                                       TargetInfo& info) {
+    if (camera_matrix_.empty() || dist_coeffs_.empty() || detection.corners.size() != 4) {
+        return false;
+    }
+
+    const double marker_size_m = GetMarkerSizeMeters(detection.id);
+    if (marker_size_m <= 1e-6) {
+        return false;
+    }
+
+    const double half_size = marker_size_m / 2.0;
+    const std::vector<cv::Point3f> object_points = {
+        cv::Point3f(-half_size,  half_size, 0.0f),
+        cv::Point3f( half_size,  half_size, 0.0f),
+        cv::Point3f( half_size, -half_size, 0.0f),
+        cv::Point3f(-half_size, -half_size, 0.0f)
+    };
+
+    cv::Vec3d rvec;
+    cv::Vec3d tvec;
+    bool ok = cv::solvePnP(object_points,
+                           detection.corners,
+                           camera_matrix_,
+                           dist_coeffs_,
+                           rvec,
+                           tvec,
+                           false,
+                           cv::SOLVEPNP_IPPE_SQUARE);
+    if (!ok) {
+        ok = cv::solvePnP(object_points,
+                          detection.corners,
+                          camera_matrix_,
+                          dist_coeffs_,
+                          rvec,
+                          tvec,
+                          false,
+                          cv::SOLVEPNP_ITERATIVE);
+    }
+    if (!ok || !std::isfinite(tvec[0]) || !std::isfinite(tvec[1]) || !std::isfinite(tvec[2])) {
+        return false;
+    }
+
+    std::vector<cv::Point2f> reprojected_points;
+    cv::projectPoints(object_points, rvec, tvec, camera_matrix_, dist_coeffs_, reprojected_points);
+
+    double reprojection_error = 0.0;
+    for (size_t i = 0; i < detection.corners.size(); ++i) {
+        const cv::Point2f diff = reprojected_points[i] - detection.corners[i];
+        reprojection_error += std::sqrt(diff.x * diff.x + diff.y * diff.y);
+    }
+    reprojection_error /= static_cast<double>(detection.corners.size());
+
+    cv::Mat rotation_camera_marker_mat;
+    cv::Rodrigues(rvec, rotation_camera_marker_mat);
+    const cv::Matx33d rotation_camera_marker(
+        rotation_camera_marker_mat.at<double>(0, 0), rotation_camera_marker_mat.at<double>(0, 1), rotation_camera_marker_mat.at<double>(0, 2),
+        rotation_camera_marker_mat.at<double>(1, 0), rotation_camera_marker_mat.at<double>(1, 1), rotation_camera_marker_mat.at<double>(1, 2),
+        rotation_camera_marker_mat.at<double>(2, 0), rotation_camera_marker_mat.at<double>(2, 1), rotation_camera_marker_mat.at<double>(2, 2));
+    const cv::Matx33d rotation_body_marker = body_from_camera_ * rotation_camera_marker;
+
+    const cv::Vec3d offset_camera(tvec[0], tvec[1], tvec[2]);
+    cv::Vec3d offset_body = body_from_camera_ * offset_camera;
+    offset_body += cv::Vec3d(
+        params_.camera_offset_x_m,
+        params_.camera_offset_y_m,
+        params_.camera_offset_z_m);
+
+    const MarkerLayoutEntry* layout = FindMarkerLayout(detection.id);
+    if (layout != nullptr) {
+        const cv::Vec3d target_offset_marker(
+            layout->target_offset_x_m,
+            layout->target_offset_y_m,
+            layout->target_offset_z_m);
+        offset_body += rotation_body_marker * target_offset_marker;
+    }
+
+    const bool raw_pose_valid = std::isfinite(reprojection_error) &&
+                                reprojection_error < params_.max_reprojection_error_px &&
+                                tvec[2] > params_.min_pnp_depth_m;
+
+    info.marker_id = detection.id;
+    info.marker_area = detection.area;
+    info.reprojection_error = reprojection_error;
+    info.pose_valid = raw_pose_valid;
+    if (!raw_pose_valid) {
+        info.yaw_valid = false;
+        return false;
+    }
+
+    const ros::Time now = ros::Time::now();
+    const bool filter_timed_out =
+        filter_initialized_ &&
+        params_.filter_reset_timeout_s > 0.0 &&
+        !last_filter_update_time_.isZero() &&
+        (now - last_filter_update_time_).toSec() > params_.filter_reset_timeout_s;
+
+    if (!filter_initialized_ || filtered_marker_id_ != detection.id || filter_timed_out) {
+        ResetFilterState();
+        filtered_marker_id_ = detection.id;
+        filtered_relative_body_.x = offset_body[0];
+        filtered_relative_body_.y = offset_body[1];
+        filtered_relative_body_.z = offset_body[2];
+        const cv::Matx33d rotation_body_marker_init = body_from_camera_ * rotation_camera_marker;
+        geometry_msgs::Point marker_x_axis_body_init;
+        marker_x_axis_body_init.x = rotation_body_marker_init(0, 0);
+        marker_x_axis_body_init.y = rotation_body_marker_init(1, 0);
+        marker_x_axis_body_init.z = rotation_body_marker_init(2, 0);
+        const geometry_msgs::Point marker_x_axis_local_init =
+            RotateBodyToLocal(marker_x_axis_body_init, current_pose.pose.orientation);
+        const double init_horizontal_norm = std::sqrt(
+            marker_x_axis_local_init.x * marker_x_axis_local_init.x +
+            marker_x_axis_local_init.y * marker_x_axis_local_init.y);
+        if (init_horizontal_norm > 1e-6) {
+            const double per_marker_yaw_offset_deg = (layout != nullptr) ? layout->target_yaw_offset_deg : 0.0;
+            filtered_marker_yaw_local_rad_ = WrapAngleRad(
+                std::atan2(marker_x_axis_local_init.y, marker_x_axis_local_init.x) +
+                DegToRad(params_.marker_yaw_offset_deg + per_marker_yaw_offset_deg));
+        }
+        filter_initialized_ = true;
+    }
+
+    geometry_msgs::Point raw_body;
+    raw_body.x = offset_body[0];
+    raw_body.y = offset_body[1];
+    raw_body.z = offset_body[2];
+    const geometry_msgs::Point filtered_body = FilterPoint(raw_body);
+
+    geometry_msgs::Point marker_x_axis_body;
+    marker_x_axis_body.x = rotation_body_marker(0, 0);
+    marker_x_axis_body.y = rotation_body_marker(1, 0);
+    marker_x_axis_body.z = rotation_body_marker(2, 0);
+    const geometry_msgs::Point marker_x_axis_local = RotateBodyToLocal(marker_x_axis_body, current_pose.pose.orientation);
+
+    const double horizontal_norm = std::sqrt(marker_x_axis_local.x * marker_x_axis_local.x +
+                                             marker_x_axis_local.y * marker_x_axis_local.y);
+    bool yaw_valid = horizontal_norm > 1e-6;
+    double filtered_marker_yaw_local = filtered_marker_yaw_local_rad_;
+    if (yaw_valid) {
+        const double per_marker_yaw_offset_deg = (layout != nullptr) ? layout->target_yaw_offset_deg : 0.0;
+        const double raw_marker_yaw_local = WrapAngleRad(
+            std::atan2(marker_x_axis_local.y, marker_x_axis_local.x) +
+            DegToRad(params_.marker_yaw_offset_deg + per_marker_yaw_offset_deg));
+        filtered_marker_yaw_local = FilterAngle(raw_marker_yaw_local);
+    }
+
+    info.relative_body = filtered_body;
+    info.relative_local = RotateBodyToLocal(filtered_body, current_pose.pose.orientation);
+    info.dx = static_cast<float>(info.relative_body.x);
+    info.dy = static_cast<float>(info.relative_body.y);
+    info.dz = static_cast<float>(info.relative_body.z);
+    info.yaw_valid = yaw_valid;
+    if (yaw_valid) {
+        info.marker_yaw_local_rad = filtered_marker_yaw_local;
+        const double current_yaw = GetYawFromQuaternion(current_pose.pose.orientation);
+        info.yaw_error_rad = WrapAngleRad(filtered_marker_yaw_local - current_yaw);
+    }
+
+    last_filter_update_time_ = now;
+
+    return true;
+}
+
+}  // namespace det_maker
