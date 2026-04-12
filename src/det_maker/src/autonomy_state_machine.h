@@ -295,6 +295,12 @@ public:
                             ros::Publisher& velocity_pub);
 
 private:
+    enum class LastCommandType {
+        NONE = 0,
+        POSITION,
+        VELOCITY
+    };
+
     struct PidState {
         double integral = 0.0;
         double previous_error = 0.0;
@@ -323,7 +329,9 @@ private:
     bool IsMissionNearCompletion(const StateMachineInput& input) const;
     bool HasReachedFinalMissionWaypoint(const StateMachineInput& input) const;
     bool TryGetMissionFinalWaypointDistanceToDockMeters(const StateMachineInput& input, double& distance_m) const;
-    bool TryGetCurrentHeightMeters(const StateMachineInput& input, double& height_m) const;
+    bool TryGetCurrentHeightMeters(const StateMachineInput& input,
+                                   double& height_m,
+                                   bool require_lidar) const;
     void ResetVelocityPidStates();
     double ComputeSymmetricPidCommand(double error,
                                       double kp,
@@ -344,6 +352,8 @@ private:
     bool DetectRcManualTakeover(const StateMachineInput& input, int& max_delta_pwm);
     mavros_msgs::PositionTarget MakeVelocityCommand(const geometry_msgs::Vector3& linear_body_flu,
                                                     double yaw_rate_body_rad_s) const;
+    void RecordVelocityCommand(const mavros_msgs::PositionTarget& velocity_target);
+    void RecordPositionCommand(const geometry_msgs::PoseStamped& position_target);
     void PublishHoldSetpoint(const StateMachineInput& input,
                              ros::Publisher& position_pub,
                              ros::Publisher& velocity_pub,
@@ -357,9 +367,12 @@ private:
     int stable_marker_frames_ = 0;
     geometry_msgs::PoseStamped search_anchor_pose_;
     bool search_anchor_valid_ = false;
+    double search_anchor_height_m_ = 0.0;
+    bool search_anchor_height_valid_ = false;
     geometry_msgs::PoseStamped last_command_pose_;
     mavros_msgs::PositionTarget last_command_velocity_target_;
     bool last_command_valid_ = false;
+    LastCommandType last_command_type_ = LastCommandType::NONE;
     ros::Time land_commit_conditions_since_;
     ros::Time yaw_stable_since_;
     ros::Time last_yaw_measurement_time_;

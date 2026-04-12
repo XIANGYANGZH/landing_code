@@ -1,0 +1,49 @@
+<?xml version="1.0" ?>
+<sdf version="1.5">
+  <model name="landing_board_zxy">
+    <static>true</static>
+    <link name="link">
+      <collision name="collision">
+        <geometry>
+          <box>
+            <size>0.60 0.60 0.002</size>
+          </box>
+        </geometry>
+        <surface>
+          <friction>
+            <ode>
+              <mu>1.0</mu>
+              <mu2>1.0</mu2>
+            </ode>
+          </friction>
+          <contact>
+            <ode>
+              <kp>1e+12</kp>
+              <kd>1</kd>
+              <max_vel>10</max_vel>
+              <min_depth>0.0005</min_depth>
+            </ode>
+          </contact>
+        </surface>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <box>
+            <size>0.60 0.60 0.002</size>
+          </box>
+        </geometry>
+        <material>
+          <script>
+            <uri>model://landing_board_zxy/materials/scripts</uri>
+            <uri>model://landing_board_zxy/materials/textures</uri>
+            <name>LandingBoardZxy/Marker</name>
+          </script>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0 0 0 1</specular>
+          <emissive>1 1 1 0</emissive>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

@@ -33,6 +33,30 @@ def build_dual_ring_layout():
     ]
 
 
+def build_landing_zxy_layout():
+    # Matches config/config.yaml sim tuning:
+    # outer marker size 140 mm with centers at +/-190 mm,
+    # inner marker size 70 mm with centers at +/-75 mm.
+    return [
+        {"id": 10, "size_mm": 140.0, "center_x_mm": -190.0, "center_y_mm": -190.0},
+        {"id": 11, "size_mm": 140.0, "center_x_mm": 190.0, "center_y_mm": -190.0},
+        {"id": 12, "size_mm": 140.0, "center_x_mm": -190.0, "center_y_mm": 190.0},
+        {"id": 13, "size_mm": 140.0, "center_x_mm": 190.0, "center_y_mm": 190.0},
+        {"id": 20, "size_mm": 70.0, "center_x_mm": -75.0, "center_y_mm": -75.0},
+        {"id": 21, "size_mm": 70.0, "center_x_mm": 75.0, "center_y_mm": -75.0},
+        {"id": 22, "size_mm": 70.0, "center_x_mm": -75.0, "center_y_mm": 75.0},
+        {"id": 23, "size_mm": 70.0, "center_x_mm": 75.0, "center_y_mm": 75.0},
+    ]
+
+
+def build_layout(layout_name):
+    if layout_name == "dual_ring_large":
+        return build_dual_ring_layout()
+    if layout_name == "landing_zxy":
+        return build_landing_zxy_layout()
+    raise ValueError(f"Unsupported layout: {layout_name}")
+
+
 def save_config_snippet(output_path, layout):
     lines = ["parameters:", "  marker_layout:"]
     for entry in layout:
@@ -53,6 +77,10 @@ def main():
     parser = argparse.ArgumentParser(description="Generate a printable multi-scale ArUco landing board.")
     parser.add_argument("--output-dir", default="generated_board", help="Directory for PNG and YAML outputs")
     parser.add_argument("--dictionary-id", type=int, default=16, help="OpenCV predefined ArUco dictionary id")
+    parser.add_argument("--layout",
+                        default="dual_ring_large",
+                        choices=["dual_ring_large", "landing_zxy"],
+                        help="Marker layout preset")
     parser.add_argument("--board-width-mm", type=float, default=600.0, help="Board width in millimeters")
     parser.add_argument("--board-height-mm", type=float, default=600.0, help="Board height in millimeters")
     parser.add_argument("--dpi", type=float, default=300.0, help="Raster export DPI")
@@ -62,7 +90,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
 
     dictionary = cv2.aruco.getPredefinedDictionary(args.dictionary_id)
-    layout = build_dual_ring_layout()
+    layout = build_layout(args.layout)
 
     width_px = mm_to_px(args.board_width_mm, args.dpi)
     height_px = mm_to_px(args.board_height_mm, args.dpi)
@@ -109,6 +137,7 @@ def main():
 
     print(f"Board image written to: {image_path}")
     print(f"Config snippet written to: {config_path}")
+    print(f"Layout preset: {args.layout}")
     print("Marker layout summary:")
     for entry in layout:
         print(

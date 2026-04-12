@@ -160,6 +160,7 @@ private:
     const MarkerLayoutEntry* FindMarkerLayout(int marker_id) const;
     bool IsMarkerAllowed(int marker_id) const;
     double GetMarkerSizeMeters(int marker_id) const;
+    double GetMarkerTargetOffsetNormMeters(int marker_id) const;
     int FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections) const;
     void ResetFilterState();
     geometry_msgs::Point FilterPoint(const geometry_msgs::Point& raw_point);

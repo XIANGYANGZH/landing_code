@@ -81,14 +81,6 @@ double ComputeCorrectedLidarHeightMeters(const geometry_msgs::Quaternion& orient
     return range_m * vertical_alignment;
 }
 
-geometry_msgs::Vector3 ConvertBodyFluToBodyFrd(const geometry_msgs::Vector3& vector_flu) {
-    geometry_msgs::Vector3 vector_frd;
-    vector_frd.x = vector_flu.x;
-    vector_frd.y = -vector_flu.y;
-    vector_frd.z = -vector_flu.z;
-    return vector_frd;
-}
-
 }  // namespace
 
 void AutonomyStateMachine::SetParameters(const AutonomyParameters& params) {
@@ -303,7 +295,9 @@ bool AutonomyStateMachine::TryGetMissionFinalWaypointDistanceToDockMeters(const 
     return std::isfinite(distance_m);
 }
 
-bool AutonomyStateMachine::TryGetCurrentHeightMeters(const StateMachineInput& input, double& height_m) const {
+bool AutonomyStateMachine::TryGetCurrentHeightMeters(const StateMachineInput& input,
+                                                    double& height_m,
+                                                    bool require_lidar) const {
     if (HasFreshLidar(input) &&
         std::isfinite(input.current_lidar.range) &&
         input.current_lidar.range >= 0.15 &&
@@ -324,7 +318,7 @@ bool AutonomyStateMachine::TryGetCurrentHeightMeters(const StateMachineInput& in
         return true;
     }
 
-    if (params_.require_lidar_for_descent) {
+    if (require_lidar) {
         return false;
     }
 
@@ -479,9 +473,22 @@ mavros_msgs::PositionTarget AutonomyStateMachine::MakeVelocityCommand(
         mavros_msgs::PositionTarget::IGNORE_AFZ |
         mavros_msgs::PositionTarget::IGNORE_YAW;
 
-    velocity_cmd.velocity = ConvertBodyFluToBodyFrd(linear_body_flu);
-    velocity_cmd.yaw_rate = -yaw_rate_body_rad_s;
+    // MAVROS converts ROS base_link (FLU) body-frame vectors to aircraft/PX4 body frame.
+    velocity_cmd.velocity = linear_body_flu;
+    velocity_cmd.yaw_rate = yaw_rate_body_rad_s;
     return velocity_cmd;
+}
+
+void AutonomyStateMachine::RecordVelocityCommand(const mavros_msgs::PositionTarget& velocity_target) {
+    last_command_velocity_target_ = velocity_target;
+    last_command_valid_ = true;
+    last_command_type_ = LastCommandType::VELOCITY;
+}
+
+void AutonomyStateMachine::RecordPositionCommand(const geometry_msgs::PoseStamped& position_target) {
+    last_command_pose_ = position_target;
+    last_command_valid_ = true;
+    last_command_type_ = LastCommandType::POSITION;
 }
 
 void AutonomyStateMachine::PublishHoldSetpoint(const StateMachineInput& input,
@@ -493,9 +500,9 @@ void AutonomyStateMachine::PublishHoldSetpoint(const StateMachineInput& input,
         zero_linear.x = 0.0;
         zero_linear.y = 0.0;
         zero_linear.z = 0.0;
-        last_command_velocity_target_ = MakeVelocityCommand(zero_linear, 0.0);
-        velocity_pub.publish(last_command_velocity_target_);
-        last_command_valid_ = true;
+        const mavros_msgs::PositionTarget hold_target = MakeVelocityCommand(zero_linear, 0.0);
+        velocity_pub.publish(hold_target);
+        RecordVelocityCommand(hold_target);
         output.published_command = true;
         return;
     }
@@ -504,8 +511,7 @@ void AutonomyStateMachine::PublishHoldSetpoint(const StateMachineInput& input,
     hold_pose.header.stamp = ros::Time::now();
     hold_pose.header.frame_id = "map";
     position_pub.publish(hold_pose);
-    last_command_pose_ = hold_pose;
-    last_command_valid_ = true;
+    RecordPositionCommand(hold_pose);
     output.published_command = true;
 }
 
@@ -528,9 +534,11 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
     output.mission_final_waypoint_ready_for_handoff = mission_final_waypoint_ready_for_handoff_;
     output.offboard_entry_inhibited = offboard_entry_inhibited_;
     output.preoffboard_mode_request_pending = preoffboard_mode_request_pending_;
-    output.last_position_command_valid = !UseVelocityControl() && last_command_valid_;
+    output.last_position_command_valid =
+        last_command_valid_ && last_command_type_ == LastCommandType::POSITION;
     output.last_position_command = last_command_pose_;
-    output.last_velocity_command_valid = UseVelocityControl() && last_command_valid_;
+    output.last_velocity_command_valid =
+        last_command_valid_ && last_command_type_ == LastCommandType::VELOCITY;
     output.last_velocity_command = last_command_velocity_target_;
     output.stable_marker_frames = stable_marker_frames_;
     output.descent_recovery_attempts = descent_recovery_attempts_;
@@ -658,8 +666,11 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         ROS_INFO("Autonomy state -> %s", AutonomyStateToString(state_).c_str());
         if (state_ == AutonomyState::SEARCH_MARKER) {
             search_anchor_valid_ = false;
+            search_anchor_height_m_ = 0.0;
+            search_anchor_height_valid_ = false;
             stable_marker_frames_ = 0;
             last_command_valid_ = false;
+            last_command_type_ = LastCommandType::NONE;
             ResetVelocityPidStates();
             ResetSearchPatternState(search_pattern_state_);
             land_commit_conditions_since_ = ros::Time(0);
@@ -686,7 +697,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
         if (state_ == AutonomyState::IDLE || state_ == AutonomyState::LANDED || state_ == AutonomyState::ABORTED) {
             search_anchor_valid_ = false;
+            search_anchor_height_m_ = 0.0;
+            search_anchor_height_valid_ = false;
             last_command_valid_ = false;
+            last_command_type_ = LastCommandType::NONE;
             ResetVelocityPidStates();
             ResetSearchPatternState(search_pattern_state_);
             land_commit_conditions_since_ = ros::Time(0);
@@ -886,6 +900,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 ROS_WARN_THROTTLE(1.0, "Cannot prepare OFFBOARD: flight mode/state is stale or unavailable");
                 break;
             }
+            if (!input.current_state.armed) {
+                ROS_WARN_THROTTLE(1.0, "Cannot prepare OFFBOARD: vehicle is disarmed");
+                break;
+            }
             if (!IsFlightModeConfirmed(input, "OFFBOARD")) {
                 if (input.current_state.mode == "AUTO.MISSION" || input.current_state.mode == "AUTO.RTL") {
                     ROS_INFO_THROTTLE(1.0,
@@ -938,6 +956,18 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
 
         case AutonomyState::SEARCH_MARKER: {
+            if (!HasFreshState(input)) {
+                output.search_pattern_status_text = "waiting_flight_state";
+                ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh flight mode/state");
+                PublishHoldSetpoint(input, position_pub, velocity_pub, output);
+                break;
+            }
+            if (!input.current_state.armed) {
+                output.search_pattern_status_text = "waiting_armed";
+                ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for vehicle to be armed");
+                PublishHoldSetpoint(input, position_pub, velocity_pub, output);
+                break;
+            }
             if (HasFreshState(input) && !IsFlightModeConfirmed(input, "OFFBOARD")) {
                 ROS_WARN_THROTTLE(1.0,
                                   "OFFBOARD exited during SEARCH_MARKER (mode=%s), aborting autonomy",
@@ -962,104 +992,116 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 state_ = AutonomyState::ABORTED;
                 break;
             }
-            if (!UseVelocityControl() && !HasFreshPose(input)) {
+            if (!HasFreshPose(input)) {
                 ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh local pose");
+                PublishHoldSetpoint(input, position_pub, velocity_pub, output);
                 break;
-            }
-            if (!UseVelocityControl() && !search_anchor_valid_) {
-                search_anchor_pose_ = input.current_pose;
-                search_anchor_valid_ = true;
             }
 
             double current_height = 0.0;
-            const bool height_available = TryGetCurrentHeightMeters(input, current_height);
+            const bool height_available = TryGetCurrentHeightMeters(input,
+                                                                   current_height,
+                                                                   false);
             const ros::Time now = ros::Time::now();
             const bool target_visible = HasFreshTargetPose(input);
-            if (UseVelocityControl()) {
-                geometry_msgs::Vector3 linear_cmd;
-                linear_cmd.x = 0.0;
-                linear_cmd.y = 0.0;
-                linear_cmd.z = 0.0;
+            if (!search_anchor_valid_) {
+                search_anchor_pose_ = input.current_pose;
+                search_anchor_valid_ = true;
+                search_anchor_height_m_ = height_available
+                    ? current_height
+                    : std::max(0.0, static_cast<double>(input.current_pose.pose.position.z));
+                search_anchor_height_valid_ = height_available;
+            }
 
-                if (!height_available) {
-                    search_height_pid_state_ = PidState();
-                    output.search_pattern_status_text = "waiting_height_source";
-                    ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh height source");
+            geometry_msgs::PoseStamped desired_pose = input.current_pose;
+            desired_pose.header.stamp = now;
+            desired_pose.header.frame_id = "map";
+
+            if (!height_available) {
+                search_height_pid_state_ = PidState();
+                output.search_pattern_status_text = "waiting_height_source";
+                ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh height source");
+            } else {
+                if (!search_pattern_state_.initialized) {
+                    InitializeSearchPatternState(params_.search_pattern,
+                                                 now,
+                                                 current_height,
+                                                 params_.search_height_m,
+                                                 search_pattern_state_);
+                }
+
+                double search_hold_height_target_m = search_pattern_state_.hold_height_target_m;
+                if (target_visible) {
+                    search_pattern_state_.hold_height_target_m = current_height;
+                    search_hold_height_target_m = current_height;
+                    output.search_pattern_status_text = "target_detected_hold";
                 } else {
-                    if (!search_pattern_state_.initialized) {
-                        InitializeSearchPatternState(params_.search_pattern,
-                                                     now,
-                                                     current_height,
-                                                     params_.search_height_m,
-                                                     search_pattern_state_);
-                    }
+                    const bool search_pattern_was_initialized = search_pattern_state_.initialized;
+                    const SearchPatternPhase previous_search_phase = search_pattern_state_.phase;
+                    const SearchPatternCommand pattern_command =
+                        StepSearchPattern(params_.search_pattern,
+                                          now,
+                                          current_height,
+                                          true,
+                                          params_.search_height_m,
+                                          search_pattern_state_);
+                    search_hold_height_target_m = pattern_command.hold_height_target_m;
+                    output.search_pattern_status_text = pattern_command.status_text;
 
-                    double search_hold_height_target_m = search_pattern_state_.hold_height_target_m;
-                    if (target_visible) {
-                        search_pattern_state_.hold_height_target_m = current_height;
-                        search_hold_height_target_m = current_height;
-                        output.search_pattern_status_text = "target_detected_hold";
-                    } else {
-                        const SearchPatternCommand pattern_command =
-                            StepSearchPattern(params_.search_pattern,
-                                              now,
-                                              current_height,
-                                              true,
-                                              params_.search_height_m,
-                                              search_pattern_state_);
-                        linear_cmd.x = pattern_command.linear_body_flu.x;
-                        linear_cmd.y = pattern_command.linear_body_flu.y;
-                        search_hold_height_target_m = pattern_command.hold_height_target_m;
-                        output.search_pattern_status_text = pattern_command.status_text;
+                    desired_pose.pose.position.x = search_anchor_pose_.pose.position.x + pattern_command.local_offset.x;
+                    desired_pose.pose.position.y = search_anchor_pose_.pose.position.y + pattern_command.local_offset.y;
+                    desired_pose.pose.orientation = search_anchor_pose_.pose.orientation;
 
+                    const bool phase_changed =
+                        !search_pattern_was_initialized ||
+                        pattern_command.phase != previous_search_phase;
+                    if (phase_changed) {
                         if (pattern_command.timeout_hover) {
-                            ROS_WARN_THROTTLE(1.0,
-                                              "SEARCH_MARKER timed out after staged figure-8 search, hovering and waiting for target");
+                            ROS_WARN("SEARCH_MARKER timed out after staged figure-8 search, hovering and waiting for target");
                         } else if (pattern_command.phase == SearchPatternPhase::ASCEND_TO_SAFE_HEIGHT) {
-                            ROS_INFO_THROTTLE(1.0,
-                                              "SEARCH_MARKER ascending to safe search height %.2fm before horizontal search",
-                                              pattern_command.hold_height_target_m);
+                            ROS_INFO("SEARCH_MARKER moving to fixed search height %.2fm before figure-8 search",
+                                     pattern_command.hold_height_target_m);
                         } else if (pattern_command.reclimb_active) {
-                            ROS_INFO_THROTTLE(1.0,
-                                              "SEARCH_MARKER reclimbing to %.2fm before repeating stage-3 figure-8 search (%d/%d)",
-                                              pattern_command.hold_height_target_m,
-                                              pattern_command.stage3_retries_completed,
-                                              std::max(0, params_.search_pattern.reclimb_repeats_max));
+                            if (params_.search_pattern.reclimb_step_m <= 1e-3) {
+                                ROS_INFO("SEARCH_MARKER repeating stage-3 figure-8 search (%d/%d) at %.2fm",
+                                         pattern_command.stage3_retries_completed,
+                                         std::max(0, params_.search_pattern.reclimb_repeats_max),
+                                         pattern_command.hold_height_target_m);
+                            } else {
+                                ROS_INFO("SEARCH_MARKER reclimbing to %.2fm before repeating stage-3 figure-8 search (%d/%d)",
+                                         pattern_command.hold_height_target_m,
+                                         pattern_command.stage3_retries_completed,
+                                         std::max(0, params_.search_pattern.reclimb_repeats_max));
+                            }
+                        } else {
+                            ROS_INFO("SEARCH_MARKER entering %s", pattern_command.status_text.c_str());
                         }
                     }
-
-                    const double vertical_error_m = search_hold_height_target_m - current_height;
-                    linear_cmd.z = ComputeSymmetricPidCommand(vertical_error_m,
-                                                              params_.search_height_p_gain,
-                                                              params_.search_height_i_gain,
-                                                              params_.search_height_d_gain,
-                                                              params_.search_descent_rate_mps,
-                                                              now,
-                                                              search_height_pid_state_);
                 }
 
-                last_command_velocity_target_ = MakeVelocityCommand(linear_cmd, 0.0);
-                velocity_pub.publish(last_command_velocity_target_);
-                output.published_command = true;
-                last_command_valid_ = true;
-            } else {
-                geometry_msgs::PoseStamped desired_pose = input.current_pose;
-                desired_pose.header.stamp = ros::Time::now();
-                desired_pose.header.frame_id = "map";
-                desired_pose.pose.position.x = search_anchor_pose_.pose.position.x;
-                desired_pose.pose.position.y = search_anchor_pose_.pose.position.y;
-                if (!height_available) {
-                    ROS_WARN_THROTTLE(1.0, "SEARCH_MARKER waiting for fresh height source");
-                } else if (current_height > params_.search_height_m) {
-                    desired_pose.pose.position.z -= params_.search_descent_rate_mps / input.publish_rate;
+                if (search_anchor_height_valid_) {
+                    const double search_height_delta_m = search_hold_height_target_m - search_anchor_height_m_;
+                    desired_pose.pose.position.z =
+                        std::max(0.1, search_anchor_pose_.pose.position.z + search_height_delta_m);
+                } else {
+                    desired_pose.pose.position.z = std::max(0.1, input.current_pose.pose.position.z);
                 }
-                desired_pose.pose.position.z = std::max(0.1, desired_pose.pose.position.z);
 
-                position_pub.publish(desired_pose);
-                output.published_command = true;
-                last_command_pose_ = desired_pose;
-                last_command_valid_ = true;
+                ROS_DEBUG_THROTTLE(1.0,
+                                   "SEARCH_MARKER %s: height=%.2fm target=%.2fm cmd_pose_map=(%.2f, %.2f, %.2f) mode=%s armed=%s",
+                                   output.search_pattern_status_text.c_str(),
+                                   current_height,
+                                   search_hold_height_target_m,
+                                   desired_pose.pose.position.x,
+                                   desired_pose.pose.position.y,
+                                   desired_pose.pose.position.z,
+                                   input.current_state.mode.c_str(),
+                                   input.current_state.armed ? "true" : "false");
             }
+
+            position_pub.publish(desired_pose);
+            output.published_command = true;
+            RecordPositionCommand(desired_pose);
 
             if (target_visible) {
                 last_marker_seen_ = now;
@@ -1107,7 +1149,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     input.target.relative_body.y * input.target.relative_body.y);
                 const ros::Time now = ros::Time::now();
                 double current_height = 0.0;
-                const bool height_available = TryGetCurrentHeightMeters(input, current_height);
+                const bool height_available = TryGetCurrentHeightMeters(input,
+                                                                       current_height,
+                                                                       params_.require_lidar_for_descent);
 
                 geometry_msgs::Point body_step = input.target.relative_body;
                 body_step.x *= params_.xy_position_gain;
@@ -1218,10 +1262,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                             yaw_rate_limit);
                     }
 
-                    last_command_velocity_target_ = MakeVelocityCommand(linear_cmd, yaw_rate_cmd);
-                    velocity_pub.publish(last_command_velocity_target_);
+                    const mavros_msgs::PositionTarget velocity_target = MakeVelocityCommand(linear_cmd, yaw_rate_cmd);
+                    velocity_pub.publish(velocity_target);
                     output.published_command = true;
-                    last_command_valid_ = true;
+                    RecordVelocityCommand(velocity_target);
                 } else {
                     geometry_msgs::PoseStamped desired_pose = input.current_pose;
                     desired_pose.header.stamp = now;
@@ -1248,8 +1292,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
 
                     position_pub.publish(desired_pose);
                     output.published_command = true;
-                    last_command_pose_ = desired_pose;
-                    last_command_valid_ = true;
+                    RecordPositionCommand(desired_pose);
                 }
 
                 ROS_INFO_THROTTLE(0.5,
@@ -1355,9 +1398,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     zero_linear.x = 0.0;
                     zero_linear.y = 0.0;
                     zero_linear.z = 0.0;
-                    last_command_velocity_target_ = MakeVelocityCommand(zero_linear, 0.0);
-                    velocity_pub.publish(last_command_velocity_target_);
+                    const mavros_msgs::PositionTarget velocity_target = MakeVelocityCommand(zero_linear, 0.0);
+                    velocity_pub.publish(velocity_target);
                     output.published_command = true;
+                    RecordVelocityCommand(velocity_target);
                 } else {
                     geometry_msgs::PoseStamped hold_pose = last_command_pose_;
                     hold_pose.header.stamp = ros::Time::now();
@@ -1366,6 +1410,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     }
                     position_pub.publish(hold_pose);
                     output.published_command = true;
+                    RecordPositionCommand(hold_pose);
                 }
             } else {
                 stable_marker_frames_ = 0;
@@ -1434,7 +1479,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         case AutonomyState::RECOVERY_SAFE_HOVER: {
             output.recovery_status_text = "climb_to_safe_hover";
             double current_height = 0.0;
-            const bool height_available = TryGetCurrentHeightMeters(input, current_height);
+            const bool height_available = TryGetCurrentHeightMeters(input,
+                                                                   current_height,
+                                                                   false);
             const double safe_hover_height_target =
                 std::max(current_height, std::max(params_.search_height_m, params_.descent_recovery_safe_hover_height_m));
 
@@ -1461,9 +1508,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     linear_cmd.z = 0.0;
                     output.recovery_status_text = "safe_hover_reached";
                 }
-                last_command_velocity_target_ = MakeVelocityCommand(linear_cmd, 0.0);
-                velocity_pub.publish(last_command_velocity_target_);
-                last_command_valid_ = true;
+                const mavros_msgs::PositionTarget velocity_target = MakeVelocityCommand(linear_cmd, 0.0);
+                velocity_pub.publish(velocity_target);
+                RecordVelocityCommand(velocity_target);
                 output.published_command = true;
             } else {
                 if (!HasFreshPose(input)) {
@@ -1475,8 +1522,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 desired_pose.header.frame_id = "map";
                 desired_pose.pose.position.z = std::max(desired_pose.pose.position.z, safe_hover_height_target);
                 position_pub.publish(desired_pose);
-                last_command_pose_ = desired_pose;
-                last_command_valid_ = true;
+                RecordPositionCommand(desired_pose);
                 output.published_command = true;
                 if (std::abs(safe_hover_height_target - current_height) <=
                     std::max(0.0, params_.descent_recovery_height_tolerance_m)) {
@@ -1517,9 +1563,11 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
     output.mission_final_waypoint_ready_for_handoff = mission_final_waypoint_ready_for_handoff_;
     output.offboard_entry_inhibited = offboard_entry_inhibited_;
     output.preoffboard_mode_request_pending = preoffboard_mode_request_pending_;
-    output.last_position_command_valid = !UseVelocityControl() && last_command_valid_;
+    output.last_position_command_valid =
+        last_command_valid_ && last_command_type_ == LastCommandType::POSITION;
     output.last_position_command = last_command_pose_;
-    output.last_velocity_command_valid = UseVelocityControl() && last_command_valid_;
+    output.last_velocity_command_valid =
+        last_command_valid_ && last_command_type_ == LastCommandType::VELOCITY;
     output.last_velocity_command = last_command_velocity_target_;
     output.stable_marker_frames = stable_marker_frames_;
     output.descent_recovery_attempts = descent_recovery_attempts_;

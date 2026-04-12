@@ -43,6 +43,7 @@ struct SearchPatternState {
 
 struct SearchPatternCommand {
     geometry_msgs::Vector3 linear_body_flu;
+    geometry_msgs::Vector3 local_offset;
     double hold_height_target_m = 0.0;
     SearchPatternPhase phase = SearchPatternPhase::STAGE1;
     int active_stage = 1;

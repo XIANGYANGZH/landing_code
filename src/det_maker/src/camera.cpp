@@ -205,7 +205,7 @@ public:
           width_(width),
           height_(height),
           fps_(fps),
-          nh_("~"),
+          nh_(),
           image_transport_(nh_) {}
 
     CameraType getType() const override {
@@ -214,8 +214,18 @@ public:
 
     bool open() override {
         if (topic_.empty()) {
-            if (!nh_.getParam("parameters/camera_topic", topic_)) {
-                private_nh_.param<std::string>("parameters/camera_topic", topic_, std::string("/camera/image_raw"));
+            if (private_nh_.getParam("parameters/camera_topic", topic_)) {
+                ROS_INFO("Loaded ROS camera topic from private parameter: %s", topic_.c_str());
+            } else if (nh_.getParam("parameters/camera_topic", topic_)) {
+                ROS_INFO("Loaded ROS camera topic from global parameter: %s", topic_.c_str());
+            } else if (private_nh_.getParam("camera_topic", topic_)) {
+                ROS_INFO("Loaded ROS camera topic from private camera_topic parameter: %s", topic_.c_str());
+            } else if (nh_.getParam("camera_topic", topic_)) {
+                ROS_INFO("Loaded ROS camera topic from global camera_topic parameter: %s", topic_.c_str());
+            } else {
+                topic_ = "/camera/image_raw";
+                ROS_WARN("ROS camera topic parameter not found, falling back to default topic: %s",
+                         topic_.c_str());
             }
         }
         if (topic_.empty()) {

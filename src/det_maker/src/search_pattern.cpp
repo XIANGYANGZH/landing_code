@@ -57,6 +57,23 @@ geometry_msgs::Vector3 ComputeFigure8Velocity(const SearchPatternConfig& config,
     return linear_cmd;
 }
 
+geometry_msgs::Vector3 ComputeFigure8LocalOffset(const SearchPatternConfig& config,
+                                                 double elapsed_s,
+                                                 const StageDefinition& stage) {
+    geometry_msgs::Vector3 local_offset;
+    if (stage.radius_m <= 1e-6 || stage.period_s <= 1e-6) {
+        return local_offset;
+    }
+
+    const double omega = 2.0 * kPi / stage.period_s;
+    const double aspect = std::max(0.0, config.figure8_aspect_ratio);
+
+    local_offset.x = stage.radius_m * std::sin(omega * elapsed_s);
+    local_offset.y = aspect * stage.radius_m * std::sin(2.0 * omega * elapsed_s);
+    local_offset.z = 0.0;
+    return local_offset;
+}
+
 std::string BuildStatusText(SearchPatternPhase phase,
                             int active_stage,
                             int retries_completed,
@@ -118,11 +135,14 @@ void InitializeSearchPatternState(const SearchPatternConfig& config,
     state.initialized = true;
     state.phase = SearchPatternPhase::ASCEND_TO_SAFE_HEIGHT;
     state.phase_started = now;
-    state.hold_height_target_m = std::max(std::max(0.0, current_height_m), std::max(0.0, minimum_search_height_m));
+    state.hold_height_target_m = std::max(0.0, minimum_search_height_m);
     state.stage3_retries_completed = 0;
 
     if (!config.enabled) {
         state.phase = SearchPatternPhase::TIMEOUT_HOLD;
+    } else if (state.hold_height_target_m <= 1e-6) {
+        state.hold_height_target_m = std::max(0.0, current_height_m);
+        state.phase = SearchPatternPhase::STAGE1;
     } else if (current_height_m >= state.hold_height_target_m - std::max(0.0, config.height_reached_tolerance_m)) {
         state.phase = SearchPatternPhase::STAGE1;
     }
@@ -182,6 +202,7 @@ SearchPatternCommand StepSearchPattern(const SearchPatternConfig& config,
             const StageDefinition stage = GetStageDefinition(config, state.phase);
             const double elapsed_s = std::max(0.0, (now - state.phase_started).toSec());
             command.linear_body_flu = ComputeFigure8Velocity(config, elapsed_s, stage);
+            command.local_offset = ComputeFigure8LocalOffset(config, elapsed_s, stage);
             command.active_stage = stage.stage_index;
             break;
         }

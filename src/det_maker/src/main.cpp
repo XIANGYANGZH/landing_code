@@ -148,14 +148,6 @@ std::string LandedStateToString(uint8_t landed_state) {
     }
 }
 
-geometry_msgs::Vector3 ConvertBodyFrdToBodyFlu(const geometry_msgs::Vector3& vector_frd) {
-    geometry_msgs::Vector3 vector_flu;
-    vector_flu.x = vector_frd.x;
-    vector_flu.y = -vector_frd.y;
-    vector_flu.z = -vector_frd.z;
-    return vector_flu;
-}
-
 std::string BuildFlightDebugText(const det_maker::StateMachineInput& input,
                                  const det_maker::StateMachineOutput& output) {
     std::ostringstream oss;
@@ -164,6 +156,8 @@ std::string BuildFlightDebugText(const det_maker::StateMachineInput& input,
     oss << "fcu_mode: " << (input.state_received ? input.current_state.mode : "n/a")
         << "  armed: " << BoolText(input.state_received && input.current_state.armed)
         << "  connected: " << BoolText(input.state_received && input.current_state.connected) << "\n";
+    oss << "state_fresh: " << BoolText(input.state_fresh)
+        << "  state_age_s: " << FormatDoubleOrNa(input.state_received, input.state_age_s, 2) << "\n";
     oss << "landed_state: "
         << (input.ext_state_received ? LandedStateToString(input.ext_state.landed_state) : "n/a")
         << "  autonomy_state: " << det_maker::AutonomyStateToString(output.state) << "\n";
@@ -253,11 +247,11 @@ std::string BuildControlDebugText(const det_maker::StateMachineInput& input,
         << "  lidar_corrected_m: " << FormatDoubleOrNa(output.lidar_corrected_valid, output.lidar_corrected_m, 3)
         << "  local_pose_z_m: " << FormatDoubleOrNa(input.pose_fresh, input.current_pose.pose.position.z, 3) << "\n";
     if (output.last_velocity_command_valid) {
-        const geometry_msgs::Vector3 cmd_flu = ConvertBodyFrdToBodyFlu(output.last_velocity_command.velocity);
+        const geometry_msgs::Vector3& cmd_flu = output.last_velocity_command.velocity;
         oss << "cmd_vel_body_flu: vx=" << cmd_flu.x
             << " vy=" << cmd_flu.y
             << " vz=" << cmd_flu.z
-            << " yaw_rate=" << (-output.last_velocity_command.yaw_rate) << "\n";
+            << " yaw_rate=" << output.last_velocity_command.yaw_rate << "\n";
     } else if (output.last_position_command_valid) {
         oss << "cmd_pose_map: x=" << output.last_position_command.pose.position.x
             << " y=" << output.last_position_command.pose.position.y

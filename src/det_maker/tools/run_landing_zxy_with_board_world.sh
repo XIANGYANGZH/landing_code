@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PX4_DIR="${PX4_DIR:-/home/zxy/my_project/PX4-Autopilot}"
+BUILD_DIR="${PX4_BUILD_DIR:-${PX4_DIR}/build/px4_sitl_default}"
+MODEL_ROOT="${PROJECT_DIR}/gazebo"
+WORLD_FILE="${PROJECT_DIR}/gazebo/worlds/landing_zxy_board.world"
+TEXTURE_DIR="${MODEL_ROOT}/landing_board_zxy/materials/textures"
+
+mkdir -p "${TEXTURE_DIR}"
+
+python3 "${SCRIPT_DIR}/generate_multiscale_aruco_board.py" \
+  --layout landing_zxy \
+  --board-width-mm 600 \
+  --board-height-mm 600 \
+  --dpi 600 \
+  --output-dir "${TEXTURE_DIR}"
+
+export GAZEBO_MODEL_PATH="${MODEL_ROOT}${GAZEBO_MODEL_PATH:+:${GAZEBO_MODEL_PATH}}"
+export PX4_SITL_WORLD="${WORLD_FILE}"
+export ROS_VERSION="${ROS_VERSION:-1}"
+
+exec "${PX4_DIR}/Tools/simulation/gazebo-classic/sitl_run.sh" \
+  "${BUILD_DIR}/bin/px4" \
+  "none" \
+  "landing_zxy" \
+  "none" \
+  "${PX4_DIR}" \
+  "${BUILD_DIR}"

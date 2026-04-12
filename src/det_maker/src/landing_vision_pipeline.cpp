@@ -535,6 +535,17 @@ double LandingVisionPipeline::GetMarkerSizeMeters(int marker_id) const {
     return params_.marker_size_m;
 }
 
+double LandingVisionPipeline::GetMarkerTargetOffsetNormMeters(int marker_id) const {
+    const MarkerLayoutEntry* layout = FindMarkerLayout(marker_id);
+    if (layout == nullptr) {
+        return std::numeric_limits<double>::infinity();
+    }
+
+    return std::sqrt(layout->target_offset_x_m * layout->target_offset_x_m +
+                     layout->target_offset_y_m * layout->target_offset_y_m +
+                     layout->target_offset_z_m * layout->target_offset_z_m);
+}
+
 int LandingVisionPipeline::FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections) const {
     if (!use_mouse_selection_) {
         double max_area = 0.0;
@@ -548,6 +559,39 @@ int LandingVisionPipeline::FindControlledDetectionIndex(const std::vector<ArucoD
                 max_index = static_cast<int>(i);
             }
         }
+
+        if (max_index < 0 || params_.marker_layout.empty()) {
+            return max_index;
+        }
+
+        const double min_preferred_area = std::max(40.0, max_area * 0.20);
+        double best_offset_norm = std::numeric_limits<double>::infinity();
+        double best_area = 0.0;
+        int preferred_index = -1;
+
+        for (size_t i = 0; i < detections.size(); ++i) {
+            if (!IsMarkerAllowed(detections[i].id) || detections[i].area < min_preferred_area) {
+                continue;
+            }
+
+            const double offset_norm = GetMarkerTargetOffsetNormMeters(detections[i].id);
+            if (!std::isfinite(offset_norm)) {
+                continue;
+            }
+
+            if (preferred_index < 0 ||
+                offset_norm < best_offset_norm - 1e-6 ||
+                (std::abs(offset_norm - best_offset_norm) <= 1e-6 && detections[i].area > best_area)) {
+                preferred_index = static_cast<int>(i);
+                best_offset_norm = offset_norm;
+                best_area = detections[i].area;
+            }
+        }
+
+        if (preferred_index >= 0) {
+            return preferred_index;
+        }
+
         return max_index;
     }
     if (selected_track_id_ < 0) {
