@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<launch>
+  <arg name="auto_debug_terminals" default="true" />
+  <rosparam file="$(find det_maker)/config/config.yaml" command="load" />
+  <node pkg="det_maker" type="det_maker_node" name="det_maker_node" output="screen">
+  </node>
+  <node if="$(arg auto_debug_terminals)"
+        pkg="det_maker"
+        type="launch_debug_terminals.py"
+        name="det_maker_debug_terminals"
+        output="screen">
+    <param name="package_name" value="det_maker" />
+  </node>
+</launch>
