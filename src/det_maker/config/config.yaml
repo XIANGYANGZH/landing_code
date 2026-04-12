@@ -1,8 +1,9 @@
 ﻿parameters:
   # Detector and camera input
   dictionary_id: 16
-  camera_source: "0"
-  control_mode: "position"   # "position" or "velocity"
+  camera_source: "ros"   # USB: "0" or "/dev/video0"; RealSense: "realsense"; ROS sim: "ros" or "ros:/camera/image_raw"
+  camera_topic: "/landing_zxy/usb_cam/image_raw"
+  control_mode: "velocity"   # "position" or "velocity"
   width: 640
   height: 480
   fps: 30
@@ -144,7 +145,8 @@
   gps_topic: "mavros/global_position/global"
   home_position_topic: "mavros/home_position/home"
   mission_waypoints_topic: "mavros/mission/waypoints"
-  lidar_topic: "/mavros/distance_sensor/hrlv_ez4_pub"
+  # lidar_topic: "/mavros/distance_sensor/hrlv_ez4_pub"  ##实机
+  lidar_topic: "/mavros/px4flow/ground_distance"        ##仿真
   rc_topic: "mavros/rc/in"
   velocity_topic: "mavros/local_position/velocity_local"
   rc_manual_takeover_enabled: true

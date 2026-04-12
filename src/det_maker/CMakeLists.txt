@@ -17,6 +17,8 @@ find_package(catkin REQUIRED COMPONENTS
     geometry_msgs
     nav_msgs
     sensor_msgs
+    image_transport
+    cv_bridge
     tf2
     tf2_geometry_msgs
     roslib
@@ -30,7 +32,7 @@ else()
 endif()
 
 catkin_package(
-    CATKIN_DEPENDS roscpp rospy std_msgs mavros_msgs geometry_msgs nav_msgs sensor_msgs tf2 tf2_geometry_msgs roslib
+    CATKIN_DEPENDS roscpp rospy std_msgs mavros_msgs geometry_msgs nav_msgs sensor_msgs image_transport cv_bridge tf2 tf2_geometry_msgs roslib
 )
 
 include_directories(

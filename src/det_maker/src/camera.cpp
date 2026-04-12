@@ -2,13 +2,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <cv_bridge/cv_bridge.h>
+#include <image_transport/image_transport.h>
 #include <opencv2/opencv.hpp>
 #include <ros/ros.h>
+#include <sensor_msgs/image_encodings.h>
 #include <unistd.h>
 
 #ifdef HAVE_REALSENSE2
@@ -16,6 +21,32 @@
 #endif
 
 namespace {
+
+std::string ToLowerCopy(const std::string& text) {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower;
+}
+
+std::string ParseRosTopicFromSource(const std::string& source) {
+    const std::string lower_source = ToLowerCopy(source);
+    if (lower_source == "ros" || lower_source == "topic") {
+        return "";
+    }
+
+    const std::string ros_prefix = "ros:";
+    if (lower_source.rfind(ros_prefix, 0) == 0) {
+        return source.substr(ros_prefix.size());
+    }
+
+    const std::string topic_prefix = "topic:";
+    if (lower_source.rfind(topic_prefix, 0) == 0) {
+        return source.substr(topic_prefix.size());
+    }
+
+    return "";
+}
 
 class USBCamera : public Camera {
 public:
@@ -164,6 +195,134 @@ private:
     int fps_ = 0;
     int device_id_ = -1;
     std::string backend_name_;
+};
+
+class RosTopicCamera : public Camera {
+public:
+    RosTopicCamera(const std::string& source, int width, int height, int fps)
+        : requested_source_(source),
+          topic_(ParseRosTopicFromSource(source)),
+          width_(width),
+          height_(height),
+          fps_(fps),
+          nh_("~"),
+          image_transport_(nh_) {}
+
+    CameraType getType() const override {
+        return CameraType::ROS_TOPIC;
+    }
+
+    bool open() override {
+        if (topic_.empty()) {
+            if (!nh_.getParam("parameters/camera_topic", topic_)) {
+                private_nh_.param<std::string>("parameters/camera_topic", topic_, std::string("/camera/image_raw"));
+            }
+        }
+        if (topic_.empty()) {
+            ROS_ERROR("ROS camera topic is empty");
+            return false;
+        }
+
+        ROS_INFO("Subscribing to ROS image topic: %s", topic_.c_str());
+        subscriber_ = image_transport_.subscribe(topic_, 1, &RosTopicCamera::ImageCallback, this);
+
+        const ros::Time start = ros::Time::now();
+        std::unique_lock<std::mutex> lock(frame_mutex_);
+        const auto wait_timeout = std::chrono::milliseconds(3000);
+        const bool got_frame = frame_ready_cv_.wait_for(
+            lock,
+            wait_timeout,
+            [this]() { return frame_ready_; });
+        if (!got_frame) {
+            ROS_WARN("No image received from ROS topic %s within 3 seconds; continuing and retrying on read()", topic_.c_str());
+        }
+        return true;
+    }
+
+    bool read(cv::Mat& frame) override {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        if (!frame_ready_ || latest_frame_.empty()) {
+            ROS_WARN_THROTTLE(2.0, "No frame available yet from ROS topic %s", topic_.c_str());
+            return false;
+        }
+
+        latest_frame_.copyTo(frame);
+        return !frame.empty();
+    }
+
+    void close() override {
+        subscriber_.shutdown();
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        latest_frame_.release();
+        frame_ready_ = false;
+    }
+
+    void getResolution(int& out_width, int& out_height) const override {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        out_width = width_;
+        out_height = height_;
+    }
+
+    std::string getInfo() const override {
+        std::stringstream ss;
+        ss << "ROS Topic Camera (" << topic_ << ", "
+           << width_ << "x" << height_ << "@" << fps_ << "fps requested)";
+        return ss.str();
+    }
+
+private:
+    void ImageCallback(const sensor_msgs::ImageConstPtr& msg) {
+        cv::Mat converted_frame;
+        try {
+            const cv_bridge::CvImageConstPtr cv_ptr =
+                cv_bridge::toCvShare(msg, msg->encoding);
+            if (cv_ptr->image.empty()) {
+                return;
+            }
+
+            if (msg->encoding == sensor_msgs::image_encodings::BGR8) {
+                converted_frame = cv_ptr->image;
+            } else if (msg->encoding == sensor_msgs::image_encodings::RGB8) {
+                cv::cvtColor(cv_ptr->image, converted_frame, cv::COLOR_RGB2BGR);
+            } else if (msg->encoding == sensor_msgs::image_encodings::BGRA8) {
+                cv::cvtColor(cv_ptr->image, converted_frame, cv::COLOR_BGRA2BGR);
+            } else if (msg->encoding == sensor_msgs::image_encodings::RGBA8) {
+                cv::cvtColor(cv_ptr->image, converted_frame, cv::COLOR_RGBA2BGR);
+            } else if (msg->encoding == sensor_msgs::image_encodings::MONO8) {
+                cv::cvtColor(cv_ptr->image, converted_frame, cv::COLOR_GRAY2BGR);
+            } else {
+                const cv_bridge::CvImageConstPtr bgr_ptr =
+                    cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::BGR8);
+                converted_frame = bgr_ptr->image;
+            }
+        } catch (const cv_bridge::Exception& e) {
+            ROS_ERROR_THROTTLE(1.0, "Failed to convert ROS image on %s: %s", topic_.c_str(), e.what());
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(frame_mutex_);
+            converted_frame.copyTo(latest_frame_);
+            width_ = latest_frame_.cols;
+            height_ = latest_frame_.rows;
+            frame_ready_ = !latest_frame_.empty();
+        }
+        frame_ready_cv_.notify_all();
+    }
+
+    std::string requested_source_;
+    std::string topic_;
+    mutable std::mutex frame_mutex_;
+    std::condition_variable frame_ready_cv_;
+    cv::Mat latest_frame_;
+    int width_ = 0;
+    int height_ = 0;
+    int fps_ = 0;
+    bool frame_ready_ = false;
+    ros::NodeHandle nh_;
+    ros::NodeHandle private_nh_{"~"};
+    image_transport::ImageTransport image_transport_;
+    image_transport::Subscriber subscriber_;
 };
 
 class UnavailableRealSenseCamera : public Camera {
@@ -342,12 +501,16 @@ std::vector<int> getAvailableCameraDevices() {
 }
 
 std::pair<CameraType, int> parseCameraSource(const std::string& source) {
-    std::string lower_source = source;
-    std::transform(lower_source.begin(), lower_source.end(), lower_source.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string lower_source = ToLowerCopy(source);
 
     if (lower_source == "realsense" || lower_source == "rs" || lower_source == "intel") {
         return std::make_pair(CameraType::REALSENSE, -1);
+    }
+    if (lower_source == "ros" ||
+        lower_source == "topic" ||
+        lower_source.rfind("ros:", 0) == 0 ||
+        lower_source.rfind("topic:", 0) == 0) {
+        return std::make_pair(CameraType::ROS_TOPIC, -1);
     }
 
     const int device_id = parseDeviceSource(source);
@@ -391,6 +554,10 @@ std::unique_ptr<Camera> createCamera(const std::string& camera_source,
     if (camera_type == CameraType::REALSENSE) {
         return CreateRealSenseCamera(width, height, fps);
     }
+    if (camera_type == CameraType::ROS_TOPIC) {
+        ROS_INFO("Creating ROS topic camera instance. Source: %s", camera_source.c_str());
+        return std::make_unique<RosTopicCamera>(camera_source, width, height, fps);
+    }
 
     ROS_INFO("Creating USB camera instance. Source: %s, requested resolution: %dx%d",
              camera_source.c_str(), width, height);
@@ -408,6 +575,9 @@ std::unique_ptr<Camera> createCamera(const std::string& camera_type,
 
     if (lower_type == "realsense") {
         return CreateRealSenseCamera(width, height, fps);
+    }
+    if (lower_type == "ros" || lower_type == "topic") {
+        return std::make_unique<RosTopicCamera>(source.empty() ? lower_type : source, width, height, fps);
     }
     return std::make_unique<USBCamera>(source, width, height, fps);
 }

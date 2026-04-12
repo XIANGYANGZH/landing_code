@@ -718,7 +718,12 @@ bool loadParameters(ros::NodeHandle& nh,
     }
 
     auto [camera_type, device_id] = parseCameraSource(camera_source);
-    const std::string type_str = (camera_type == CameraType::REALSENSE) ? "RealSense" : "USB";
+    std::string type_str = "USB";
+    if (camera_type == CameraType::REALSENSE) {
+        type_str = "RealSense";
+    } else if (camera_type == CameraType::ROS_TOPIC) {
+        type_str = "ROS Topic";
+    }
 
     if (std::isfinite(g_autonomy_params.dock_lat) && std::isfinite(g_autonomy_params.dock_lon)) {
         g_autonomy_params.dock_valid = true;
@@ -743,6 +748,10 @@ bool loadParameters(ros::NodeHandle& nh,
              camera_source.c_str(), type_str.c_str(), width, height, fps);
     if (camera_type == CameraType::USB && device_id >= 0) {
         ROS_INFO("USB device ID: %d (/dev/video%d)", device_id, device_id);
+    } else if (camera_type == CameraType::ROS_TOPIC) {
+        std::string camera_topic;
+        nh.param<std::string>("parameters/camera_topic", camera_topic, "/camera/image_raw");
+        ROS_INFO("ROS camera topic: %s", camera_topic.c_str());
     }
     ROS_INFO("ArUco dictionary ID: %d", dictionary_id);
     ROS_INFO("Marker size=%.3fm fx=%.1f fy=%.1f lidar_topic=%s",

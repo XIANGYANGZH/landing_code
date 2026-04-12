@@ -9,7 +9,8 @@
 
 enum class CameraType {
     USB,
-    REALSENSE
+    REALSENSE,
+    ROS_TOPIC
 };
 
 class Camera {
