@@ -1,5 +1,38 @@
 #include "aruco.h"
+
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
+
+namespace {
+
+std::vector<cv::Point2f> orderQuadCorners(const std::vector<cv::Point2f>& corners) {
+    if (corners.size() != 4) {
+        return corners;
+    }
+
+    std::vector<cv::Point2f> ordered(4);
+    std::array<float, 4> sums{};
+    std::array<float, 4> diffs{};
+    for (size_t i = 0; i < corners.size(); ++i) {
+        sums[i] = corners[i].x + corners[i].y;
+        diffs[i] = corners[i].y - corners[i].x;
+    }
+
+    auto min_sum = std::min_element(sums.begin(), sums.end()) - sums.begin();
+    auto max_sum = std::max_element(sums.begin(), sums.end()) - sums.begin();
+    auto min_diff = std::min_element(diffs.begin(), diffs.end()) - diffs.begin();
+    auto max_diff = std::max_element(diffs.begin(), diffs.end()) - diffs.begin();
+
+    ordered[0] = corners[min_sum];
+    ordered[1] = corners[min_diff];
+    ordered[2] = corners[max_sum];
+    ordered[3] = corners[max_diff];
+    return ordered;
+}
+
+}  // namespace
 
 // ArucoDetection实现
 ArucoDetection::ArucoDetection() : id(-1), rotation_angle(0), area(0) {}
@@ -43,6 +76,13 @@ void ArucoDetection::calculateProperties() {
 // ArucoDetector实现
 ArucoDetector::ArucoDetector(int dict_id) : dictionary_id(dict_id) {}
 
+bool ArucoDetector::IsAprilTagDictionary(int dict_id) {
+    return dict_id == cv::aruco::DICT_APRILTAG_16h5 ||
+           dict_id == cv::aruco::DICT_APRILTAG_25h9 ||
+           dict_id == cv::aruco::DICT_APRILTAG_36h10 ||
+           dict_id == cv::aruco::DICT_APRILTAG_36h11;
+}
+
 bool ArucoDetector::initialize() {
     try {
         dictionary = cv::aruco::getPredefinedDictionary(
@@ -52,8 +92,39 @@ bool ArucoDetector::initialize() {
             ROS_ERROR("Unable to create ArUco dictionary, ID: %d", dictionary_id);
             return false;
         }
-        
-        ROS_INFO("ArUco dictionary initialization successful, dictionary ID: %d", dictionary_id);
+
+        detector_params = cv::aruco::DetectorParameters::create();
+        detector_params->cornerRefinementMethod = IsAprilTagDictionary(dictionary_id)
+            ? cv::aruco::CORNER_REFINE_APRILTAG
+            : cv::aruco::CORNER_REFINE_SUBPIX;
+        detector_params->cornerRefinementWinSize = 7;
+        detector_params->cornerRefinementMaxIterations = 30;
+        detector_params->cornerRefinementMinAccuracy = 0.01;
+        detector_params->adaptiveThreshWinSizeMin = 5;
+        detector_params->adaptiveThreshWinSizeMax = 31;
+        detector_params->adaptiveThreshWinSizeStep = 4;
+        detector_params->adaptiveThreshConstant = 7.0;
+        detector_params->minMarkerPerimeterRate = 0.02;
+        detector_params->maxMarkerPerimeterRate = 4.0;
+        detector_params->polygonalApproxAccuracyRate = 0.03;
+        detector_params->minCornerDistanceRate = 0.02;
+        detector_params->minDistanceToBorder = 3;
+        detector_params->minOtsuStdDev = 5.0;
+        if (IsAprilTagDictionary(dictionary_id)) {
+            detector_params->aprilTagQuadDecimate = 1.0f;
+            detector_params->aprilTagQuadSigma = 0.0f;
+            detector_params->aprilTagMinClusterPixels = 5;
+            detector_params->aprilTagMaxNmaxima = 10;
+            detector_params->aprilTagCriticalRad = 10.0f * static_cast<float>(CV_PI) / 180.0f;
+            detector_params->aprilTagMaxLineFitMse = 10.0f;
+            detector_params->aprilTagMinWhiteBlackDiff = 5;
+            detector_params->aprilTagDeglitch = 0;
+        }
+
+        const char* dictionary_type = IsAprilTagDictionary(dictionary_id) ? "AprilTag family" : "ArUco dictionary";
+        ROS_INFO("%s dictionary initialization successful, dictionary ID: %d",
+                 dictionary_type,
+                 dictionary_id);
         return true;
         
     } catch (const std::exception& e) {
@@ -77,18 +148,17 @@ std::vector<ArucoDetection> ArucoDetector::detectMarkers(const cv::Mat& img) {
     
     std::vector<int> ids;
     std::vector<std::vector<cv::Point2f>> corners;
+    std::vector<std::vector<cv::Point2f>> rejected;
     
     try {
-        // 执行ArUco标记检测
-        cv::aruco::detectMarkers(img, dictionary, corners, ids);
+        cv::aruco::detectMarkers(img, dictionary, corners, ids, detector_params, rejected);
         
-        // 处理检测结果
         if (!ids.empty() && ids.size() == corners.size()) {
             for (size_t i = 0; i < ids.size(); i++) {
-                ArucoDetection detection(ids[i], corners[i]);
+                ArucoDetection detection(ids[i], orderQuadCorners(corners[i]));
                 detections.push_back(detection);
                 
-                ROS_DEBUG("ArUco mark detected: ID=%d, center point=(%.1f,%.1f), angle=%.1f°, area=%.1f", 
+                ROS_DEBUG("ArUco mark detected: ID=%d, center point=(%.1f,%.1f), angle=%.1f, area=%.1f",
                      detection.id, detection.center.x, detection.center.y, 
                      detection.rotation_angle, detection.area);
             }
@@ -117,10 +187,11 @@ int ArucoDetector::findLargestArucoMarker(const std::vector<ArucoDetection>& det
 }
 
 Object ArucoDetector::arucoToObject(const ArucoDetection& detection) {
-    // 计算边界框（基于四个角点）
-    float min_x = detection.corners[0].x, max_x = detection.corners[0].x;
-    float min_y = detection.corners[0].y, max_y = detection.corners[0].y;
-    
+    float min_x = std::numeric_limits<float>::max();
+    float max_x = std::numeric_limits<float>::lowest();
+    float min_y = std::numeric_limits<float>::max();
+    float max_y = std::numeric_limits<float>::lowest();
+
     for (const auto& corner : detection.corners) {
         min_x = std::min(min_x, corner.x);
         max_x = std::max(max_x, corner.x);
@@ -129,8 +200,7 @@ Object ArucoDetector::arucoToObject(const ArucoDetection& detection) {
     }
     
     Rect_<float> bbox(min_x, min_y, max_x - min_x, max_y - min_y);
-    
-    // 使用-ArUcoID作为类别ID，置信度设为1.0
+
     return Object{bbox, detection.id, 1.0f};
 }
 

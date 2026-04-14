@@ -18,72 +18,39 @@ def mm_to_px(mm_value, dpi):
     return int(round(mm_value / 25.4 * dpi))
 
 
-def build_dual_ring_layout():
-    # Offsets are marker center positions relative to board center, in board-print coordinates:
-    # x right, y down. All markers share the same printed orientation.
-    return [
-        {"id": 10, "size_mm": 140.0, "center_x_mm": -190.0, "center_y_mm": -190.0},
-        {"id": 11, "size_mm": 140.0, "center_x_mm": 190.0, "center_y_mm": -190.0},
-        {"id": 12, "size_mm": 140.0, "center_x_mm": -190.0, "center_y_mm": 190.0},
-        {"id": 13, "size_mm": 140.0, "center_x_mm": 190.0, "center_y_mm": 190.0},
-        {"id": 20, "size_mm": 70.0, "center_x_mm": -75.0, "center_y_mm": -75.0},
-        {"id": 21, "size_mm": 70.0, "center_x_mm": 75.0, "center_y_mm": -75.0},
-        {"id": 22, "size_mm": 70.0, "center_x_mm": -75.0, "center_y_mm": 75.0},
-        {"id": 23, "size_mm": 70.0, "center_x_mm": 75.0, "center_y_mm": 75.0},
-    ]
-
-
-def build_landing_zxy_layout():
-    # Matches config/config.yaml sim tuning:
-    # outer marker size 140 mm with centers at +/-190 mm,
-    # inner marker size 70 mm with centers at +/-75 mm.
-    return [
-        {"id": 10, "size_mm": 140.0, "center_x_mm": -190.0, "center_y_mm": -190.0},
-        {"id": 11, "size_mm": 140.0, "center_x_mm": 190.0, "center_y_mm": -190.0},
-        {"id": 12, "size_mm": 140.0, "center_x_mm": -190.0, "center_y_mm": 190.0},
-        {"id": 13, "size_mm": 140.0, "center_x_mm": 190.0, "center_y_mm": 190.0},
-        {"id": 20, "size_mm": 70.0, "center_x_mm": -75.0, "center_y_mm": -75.0},
-        {"id": 21, "size_mm": 70.0, "center_x_mm": 75.0, "center_y_mm": -75.0},
-        {"id": 22, "size_mm": 70.0, "center_x_mm": -75.0, "center_y_mm": 75.0},
-        {"id": 23, "size_mm": 70.0, "center_x_mm": 75.0, "center_y_mm": 75.0},
-    ]
-
-
 def build_layout(layout_name):
-    if layout_name == "dual_ring_large":
-        return build_dual_ring_layout()
-    if layout_name == "landing_zxy":
-        return build_landing_zxy_layout()
-    raise ValueError(f"Unsupported layout: {layout_name}")
+    if layout_name != "landing_zxy":
+        raise ValueError(f"Unsupported layout: {layout_name}")
+    return [
+        {"id": 10, "size_mm": 90.0, "center_x_mm": 0.0, "center_y_mm": 0.0},
+    ]
 
 
 def save_config_snippet(output_path, layout):
     lines = ["parameters:", "  marker_layout:"]
     for entry in layout:
         lines.append(
-            "    - { id: %d, size_m: %.3f, target_offset_x_m: %.3f, target_offset_y_m: %.3f, "
+            "    - { id: %d, size_m: %.3f, target_offset_x_m: 0.000, target_offset_y_m: 0.000, "
             "target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }"
             % (
                 entry["id"],
                 entry["size_mm"] / 1000.0,
-                -entry["center_x_mm"] / 1000.0,
-                entry["center_y_mm"] / 1000.0,
             )
         )
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate a printable multi-scale ArUco landing board.")
+    parser = argparse.ArgumentParser(description="Generate the centered AprilTag landing board used by landing_zxy.")
     parser.add_argument("--output-dir", default="generated_board", help="Directory for PNG and YAML outputs")
-    parser.add_argument("--dictionary-id", type=int, default=16, help="OpenCV predefined ArUco dictionary id")
+    parser.add_argument("--dictionary-id", type=int, default=20, help="OpenCV predefined dictionary id")
     parser.add_argument("--layout",
-                        default="dual_ring_large",
-                        choices=["dual_ring_large", "landing_zxy"],
+                        default="landing_zxy",
+                        choices=["landing_zxy"],
                         help="Marker layout preset")
-    parser.add_argument("--board-width-mm", type=float, default=600.0, help="Board width in millimeters")
-    parser.add_argument("--board-height-mm", type=float, default=600.0, help="Board height in millimeters")
-    parser.add_argument("--dpi", type=float, default=300.0, help="Raster export DPI")
+    parser.add_argument("--board-width-mm", type=float, default=100.0, help="Board width in millimeters")
+    parser.add_argument("--board-height-mm", type=float, default=100.0, help="Board height in millimeters")
+    parser.add_argument("--dpi", type=float, default=600.0, help="Raster export DPI")
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
@@ -116,18 +83,6 @@ def main():
 
         board[y0:y1, x0:x1] = marker
 
-    # Draw a small neutral center cross for human alignment; keep it thin so it does not affect markers.
-    cross_len_px = mm_to_px(20.0, args.dpi)
-    cross_color = 180
-    cv2.line(board,
-             (center_x_px - cross_len_px // 2, center_y_px),
-             (center_x_px + cross_len_px // 2, center_y_px),
-             cross_color, 2)
-    cv2.line(board,
-             (center_x_px, center_y_px - cross_len_px // 2),
-             (center_x_px, center_y_px + cross_len_px // 2),
-             cross_color, 2)
-
     image_path = output_dir / "multiscale_aruco_board.png"
     config_path = output_dir / "multiscale_aruco_board_config.yaml"
 
@@ -141,13 +96,11 @@ def main():
     print("Marker layout summary:")
     for entry in layout:
         print(
-            "  ID=%d size=%.0fmm center=(%.0f, %.0f)mm target_offset=(%.0f, %.0f)mm"
+            "  ID=%d size=%.0fmm center=(%.0f, %.0f)mm"
             % (
                 entry["id"],
                 entry["size_mm"],
                 entry["center_x_mm"],
-                entry["center_y_mm"],
-                -entry["center_x_mm"],
                 entry["center_y_mm"],
             )
         )

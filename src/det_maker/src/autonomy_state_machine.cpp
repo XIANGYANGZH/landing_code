@@ -1225,8 +1225,8 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 if (UseVelocityControl()) {
                     geometry_msgs::Vector3 linear_cmd;
                     linear_cmd.x = ComputeSymmetricPidCommand(body_step.x,
-                                                              params_.xy_velocity_p_gain,
-                                                              params_.xy_velocity_i_gain,
+                                                             params_.xy_velocity_p_gain,
+                                                             params_.xy_velocity_i_gain,
                                                               params_.xy_velocity_d_gain,
                                                               params_.max_xy_velocity_mps,
                                                               now,
@@ -1240,8 +1240,12 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                                               xy_velocity_y_pid_state_);
                     linear_cmd.z = 0.0;
                     if (height_available) {
+                        // Keep the descent PID referenced to ground level.
+                        // land_commit_height_m is only the AUTO.LAND switch threshold,
+                        // not the vertical control target, otherwise vz tapers to zero
+                        // as the vehicle approaches the handoff height.
                         linear_cmd.z = ComputeDescendingPidCommand(current_height,
-                                                                   params_.land_commit_height_m,
+                                                                   0.0,
                                                                    params_.descent_height_p_gain,
                                                                    params_.descent_height_i_gain,
                                                                    params_.descent_height_d_gain,

@@ -1,21 +1,22 @@
 ﻿parameters:
   # Detector and camera input
-  dictionary_id: 16
+  detector_family: "apriltag_36h11"
+  dictionary_id: 20
   camera_source: "ros"   # USB: "0" or "/dev/video0"; RealSense: "realsense"; ROS sim: "ros" or "ros:/camera/image_raw"
   camera_topic: "/landing_zxy/usb_cam/image_raw"
   control_mode: "velocity"   # "position" or "velocity"
-  width: 320
-  height: 240
-  fps: 30
+  width: 1280
+  height: 720
+  fps: 60
 
   # Visual landing pose estimation
-  # Sim board tuning: use a much larger landing board so recognition is obvious in Gazebo.
-  marker_size_m: 0.14
+  # Single centered 9 cm AprilTag on a 10 cm board.
+  marker_size_m: 0.09
   max_reprojection_error_px: 8.0
   min_pnp_depth_m: 0.05
-  position_filter_alpha: 0.35
+  position_filter_alpha: 0.20
   yaw_filter_alpha: 0.25
-  filter_reset_timeout_s: 0.5
+  filter_reset_timeout_s: 1.0
   max_pose_age_s: 0.2
   max_velocity_age_s: 0.2
   max_lidar_age_s: 0.2
@@ -27,27 +28,16 @@
   max_mission_waypoints_age_s: 1.0
   mode_request_retry_interval_s: 0.5
   mission_handoff_hold_time_s: 1.0
-  mission_final_waypoint_max_distance_to_dock_m: 5.0   # AUTO.MISSION: if final waypoint is farther than this from dock, switch to AUTO.RTL
-  return_flight_mode: "AUTO.RTL"   # "AUTO.RTL" uses FCU home return; "AUTO.MISSION" uses uploaded mission route
-  # Multi-scale landing board formal configuration.
-  # Each entry describes one visible marker on the board:
-  #   size_m: the real side length of this marker
-  #   target_offset_*: offset from this marker center to the common landing target center,
-  #                    expressed in this marker's own in-plane frame (x right, y up on the printed marker)
-  #   target_yaw_offset_deg: extra yaw correction from this marker's x-axis to the desired board yaw
+  mission_final_waypoint_max_distance_to_dock_m: 5.0
+  return_flight_mode: "AUTO.RTL"
+  # Single-marker AprilTag landing target configuration.
+  # The landing target center coincides with the marker center.
   marker_layout:
-    - { id: 10, size_m: 0.14, target_offset_x_m:  0.190, target_offset_y_m: -0.190, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 11, size_m: 0.14, target_offset_x_m: -0.190, target_offset_y_m: -0.190, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 12, size_m: 0.14, target_offset_x_m:  0.190, target_offset_y_m:  0.190, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 13, size_m: 0.14, target_offset_x_m: -0.190, target_offset_y_m:  0.190, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 20, size_m: 0.07, target_offset_x_m:  0.075, target_offset_y_m: -0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 21, size_m: 0.07, target_offset_x_m: -0.075, target_offset_y_m: -0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 22, size_m: 0.07, target_offset_x_m:  0.075, target_offset_y_m:  0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-    - { id: 23, size_m: 0.07, target_offset_x_m: -0.075, target_offset_y_m:  0.075, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-  camera_fx: 277.191356
-  camera_fy: 277.191356
-  camera_cx: -1.0                # Gazebo sim: use image center
-  camera_cy: -1.0                # Gazebo sim: use image center
+    - { id: 10, size_m: 0.09, target_offset_x_m: 0.0, target_offset_y_m: 0.0, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+  camera_fx: 1108.765426
+  camera_fy: 1108.765426
+  camera_cx: 639.5
+  camera_cy: 359.5
   camera_k1: 0.0
   camera_k2: 0.0
   camera_p1: 0.0
@@ -55,9 +45,10 @@
   camera_k3: 0.0
 
   # Camera extrinsic (body FLU frame)
-  camera_offset_x_m: 0.0
-  camera_offset_y_m: 0.0
-  camera_offset_z_m: -0.08
+  # Match the centered downward Gazebo mounting for landing_zxy::fpv_cam::link.
+  camera_offset_x_m: 0.000000
+  camera_offset_y_m: 0.000000
+  camera_offset_z_m: -0.090000
   camera_mount_roll_deg: 0.0
   camera_mount_pitch_deg: 0.0
   camera_mount_yaw_deg: 0.0
@@ -76,29 +67,25 @@
   # One-key return + precision landing state machine
   # For AUTO.RTL, if dock_lat/lon/alt is not configured the node will use home_position as the return/handoff target.
   mission_handoff_radius_m: 3.0
-  search_height_m: 5.0   # sim tuning: move to a fixed search height before drawing the search pattern
+  search_height_m: 5.0
   xy_align_descent_threshold_m: 0.35
-  xy_align_land_threshold_m: 0.12
+  xy_align_land_threshold_m: 0.08
   land_commit_height_m: 0.8
-  search_height_p_gain: 0.6       # velocity mode z PID: lidar height error -> vz toward search_height_m
+  search_height_p_gain: 0.6
   search_height_i_gain: 0.0
   search_height_d_gain: 0.0
-  descent_height_p_gain: 0.8      # velocity mode z PID: lidar height error -> vz toward land_commit_height_m
+  descent_height_p_gain: 0.8
   descent_height_i_gain: 0.0
   descent_height_d_gain: 0.0
-  search_descent_rate_mps: 0.25   # sim tuning: de-emphasize vertical motion so XY search is easier to observe
-  aligned_descent_rate_mps: 0.25  # position mode fixed rate; velocity mode max descent speed
-  unaligned_descent_rate_mps: 0.08  # position mode fixed rate; velocity mode max descent speed
+  search_descent_rate_mps: 0.25
+  aligned_descent_rate_mps: 0.18
+  unaligned_descent_rate_mps: 0.05
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
-  xy_velocity_p_gain: 0.75
+  xy_velocity_p_gain: 1.00
   xy_velocity_i_gain: 0.0
   xy_velocity_d_gain: 0.0
-  max_xy_velocity_mps: 0.40
-  # SEARCH_MARKER in sim:
-  # 1) first move to search_height_m,
-  # 2) then run a large anchored figure-8 in local XY,
-  # 3) keep height nearly fixed so the horizontal pattern is easy to observe.
+  max_xy_velocity_mps: 0.35
   search_pattern_enabled: true
   search_pattern_type: "figure8"
   search_pattern_figure8_aspect_ratio: 0.80
@@ -112,7 +99,7 @@
   search_pattern_reclimb_step_m: 1.5
   search_pattern_reclimb_repeats_max: 3
   search_pattern_height_reached_tolerance_m: 0.20
-  yaw_control_enabled: true
+  yaw_control_enabled: false
   marker_yaw_offset_deg: 0.0
   yaw_control_gain: 0.7
   max_yaw_step_deg: 6.0
@@ -120,22 +107,18 @@
   yaw_control_stable_delta_deg: 5.0
   yaw_control_stable_hold_time_s: 0.3
   yaw_align_land_threshold_deg: 15.0
-  land_commit_max_horizontal_speed_mps: 0.15
-  land_commit_max_vertical_speed_mps: 0.10
+  land_commit_max_horizontal_speed_mps: 0.08
+  land_commit_max_vertical_speed_mps: 0.08
   land_commit_max_yaw_rate_deg_s: 10.0
-  land_commit_hold_time_s: 0.5
-  max_target_age_s: 0.25
-  marker_lost_timeout_s: 0.8
-  stable_detection_frames: 5
-  # If VISUAL_DESCENT loses the marker for too long:
-  # 1) return to SEARCH_MARKER at safe search height,
-  # 2) retry descent this many times,
-  # 3) then wait for operator decision (hover / climb+hover).
+  land_commit_hold_time_s: 0.8
+  max_target_age_s: 0.35
+  marker_lost_timeout_s: 1.5
+  stable_detection_frames: 4
   descent_recovery_enabled: true
   descent_recovery_attempts_max: 2
-  descent_recovery_safe_hover_height_m: 6.0   # sim tuning: keep recovery hover obvious without climbing too high
-  descent_recovery_height_tolerance_m: 0.05   # consider safe hover climb complete within this tolerance
-  require_lidar_for_descent: false   # sim tuning: allow visual/local-pose height fallback if ground_distance flickers
+  descent_recovery_safe_hover_height_m: 6.0
+  descent_recovery_height_tolerance_m: 0.05
+  require_lidar_for_descent: false
   allow_auto_capture_dock_from_gps: false
   allow_home_position_as_dock: false
   require_mission_waypoint_context_for_handoff: true
@@ -145,8 +128,7 @@
   gps_topic: "mavros/global_position/global"
   home_position_topic: "mavros/home_position/home"
   mission_waypoints_topic: "mavros/mission/waypoints"
-  # lidar_topic: "/mavros/distance_sensor/hrlv_ez4_pub"  ##实机
-  lidar_topic: "/mavros/px4flow/ground_distance"        ##仿真
+  lidar_topic: "/mavros/px4flow/ground_distance"
   rc_topic: "mavros/rc/in"
   velocity_topic: "mavros/local_position/velocity_local"
   rc_manual_takeover_enabled: true

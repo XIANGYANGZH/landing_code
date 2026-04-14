@@ -37,7 +37,54 @@
 
 namespace {
 
-int g_dictionary_id = 16;
+int g_dictionary_id = cv::aruco::DICT_APRILTAG_36h11;
+
+bool FamilyNameToDictionaryId(std::string family_name, int& dictionary_id) {
+    std::transform(family_name.begin(),
+                   family_name.end(),
+                   family_name.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+    if (family_name == "aruco_original") {
+        dictionary_id = cv::aruco::DICT_ARUCO_ORIGINAL;
+        return true;
+    }
+    if (family_name == "apriltag_16h5") {
+        dictionary_id = cv::aruco::DICT_APRILTAG_16h5;
+        return true;
+    }
+    if (family_name == "apriltag_25h9") {
+        dictionary_id = cv::aruco::DICT_APRILTAG_25h9;
+        return true;
+    }
+    if (family_name == "apriltag_36h10") {
+        dictionary_id = cv::aruco::DICT_APRILTAG_36h10;
+        return true;
+    }
+    if (family_name == "apriltag_36h11") {
+        dictionary_id = cv::aruco::DICT_APRILTAG_36h11;
+        return true;
+    }
+
+    return false;
+}
+
+std::string DictionaryIdToFamilyName(int dictionary_id) {
+    switch (dictionary_id) {
+        case cv::aruco::DICT_ARUCO_ORIGINAL:
+            return "aruco_original";
+        case cv::aruco::DICT_APRILTAG_16h5:
+            return "apriltag_16h5";
+        case cv::aruco::DICT_APRILTAG_25h9:
+            return "apriltag_25h9";
+        case cv::aruco::DICT_APRILTAG_36h10:
+            return "apriltag_36h10";
+        case cv::aruco::DICT_APRILTAG_36h11:
+            return "apriltag_36h11";
+        default:
+            return "";
+    }
+}
 
 ros::Publisher g_position_pub;
 ros::Publisher g_velocity_pub;
@@ -489,12 +536,23 @@ bool loadParameters(ros::NodeHandle& nh,
                     int& fps,
                     int& dictionary_id) {
     std::string control_mode_text = "position";
+    std::string detector_family;
     nh.param<std::string>("parameters/camera_source", camera_source, "6");
     nh.param<std::string>("parameters/control_mode", control_mode_text, "position");
     nh.param<int>("parameters/width", width, 640);
     nh.param<int>("parameters/height", height, 480);
     nh.param<int>("parameters/fps", fps, 30);
-    nh.param<int>("parameters/dictionary_id", dictionary_id, 16);
+
+    if (nh.hasParam("parameters/detector_family")) {
+        nh.param<std::string>("parameters/detector_family", detector_family, "apriltag_36h11");
+        if (!FamilyNameToDictionaryId(detector_family, dictionary_id)) {
+            ROS_ERROR("Unsupported parameters/detector_family: %s", detector_family.c_str());
+            return false;
+        }
+    } else {
+        nh.param<int>("parameters/dictionary_id", dictionary_id, cv::aruco::DICT_APRILTAG_36h11);
+        detector_family = DictionaryIdToFamilyName(dictionary_id);
+    }
 
     std::transform(control_mode_text.begin(),
                    control_mode_text.end(),
@@ -746,6 +804,9 @@ bool loadParameters(ros::NodeHandle& nh,
         std::string camera_topic;
         nh.param<std::string>("parameters/camera_topic", camera_topic, "/camera/image_raw");
         ROS_INFO("ROS camera topic: %s", camera_topic.c_str());
+    }
+    if (!detector_family.empty()) {
+        ROS_INFO("Detector family: %s", detector_family.c_str());
     }
     ROS_INFO("ArUco dictionary ID: %d", dictionary_id);
     ROS_INFO("Marker size=%.3fm fx=%.1f fy=%.1f lidar_topic=%s",

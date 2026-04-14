@@ -310,51 +310,39 @@ cv::Mat LandingVisionPipeline::DrawUI(const cv::Mat& image,
                 1);
 
     if (ui_state.recovery_decision_pending) {
-        const int box_width = std::min(display.cols - 40, 620);
-        const int box_height = 120;
-        const int box_x = std::max(20, (display.cols - box_width) / 2);
-        const int box_y = std::max(20, (display.rows - box_height) / 2);
+        const int box_width = std::min(display.cols - 40, 520);
+        const int box_height = 78;
+        const int box_x = std::max(20, display.cols - box_width - 20);
+        const int box_y = 20;
 
-        cv::rectangle(display,
-                      cv::Rect(box_x, box_y, box_width, box_height),
-                      cv::Scalar(25, 25, 25),
-                      cv::FILLED);
         cv::rectangle(display,
                       cv::Rect(box_x, box_y, box_width, box_height),
                       cv::Scalar(0, 165, 255),
                       2);
 
-        const std::string prompt_title = "Recovery Decision Required";
         cv::putText(display,
-                    prompt_title,
-                    cv::Point(box_x + 15, box_y + 28),
+                    "Recovery Decision Required",
+                    cv::Point(box_x + 12, box_y + 24),
                     cv::FONT_HERSHEY_SIMPLEX,
-                    0.7,
+                    0.6,
                     cv::Scalar(0, 200, 255),
                     2);
 
         const std::string prompt_line = ui_state.recovery_prompt_text.empty()
-            ? "Press 1 to hover in place, 2 to climb to safe height and hover."
+            ? "Press 1 to hover, 2 to climb and hover."
             : ui_state.recovery_prompt_text;
         cv::putText(display,
                     prompt_line,
-                    cv::Point(box_x + 15, box_y + 58),
+                    cv::Point(box_x + 12, box_y + 48),
                     cv::FONT_HERSHEY_SIMPLEX,
-                    0.48,
+                    0.45,
                     cv::Scalar(255, 255, 255),
                     1);
         cv::putText(display,
-                    "[1] Hover In Place",
-                    cv::Point(box_x + 15, box_y + 88),
+                    "[1] Hover   [2] Climb + Hover",
+                    cv::Point(box_x + 12, box_y + 68),
                     cv::FONT_HERSHEY_SIMPLEX,
-                    0.55,
-                    cv::Scalar(0, 255, 255),
-                    1);
-        cv::putText(display,
-                    "[2] Climb To Safe Height And Hover",
-                    cv::Point(box_x + 240, box_y + 88),
-                    cv::FONT_HERSHEY_SIMPLEX,
-                    0.55,
+                    0.5,
                     cv::Scalar(0, 255, 255),
                     1);
     }

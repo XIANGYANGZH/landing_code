@@ -10,6 +10,7 @@ include_directories("/usr/include/eigen3")
 
 find_package(OpenCV REQUIRED)
 find_package(catkin REQUIRED COMPONENTS
+    gazebo_msgs
     roscpp
     rospy
     std_msgs
@@ -32,7 +33,7 @@ else()
 endif()
 
 catkin_package(
-    CATKIN_DEPENDS roscpp rospy std_msgs mavros_msgs geometry_msgs nav_msgs sensor_msgs image_transport cv_bridge tf2 tf2_geometry_msgs roslib
+    CATKIN_DEPENDS gazebo_msgs roscpp rospy std_msgs mavros_msgs geometry_msgs nav_msgs sensor_msgs image_transport cv_bridge tf2 tf2_geometry_msgs roslib
 )
 
 include_directories(
@@ -84,5 +85,6 @@ endif()
 catkin_install_python(PROGRAMS
     scripts/debug_view.py
     scripts/launch_debug_terminals.py
+    scripts/publish_gazebo_vision_pose.py
     DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

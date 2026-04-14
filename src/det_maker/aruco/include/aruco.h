@@ -30,6 +30,7 @@ private:
 class ArucoDetector {
 private:
     cv::Ptr<cv::aruco::Dictionary> dictionary;
+    cv::Ptr<cv::aruco::DetectorParameters> detector_params;
     int dictionary_id;
     
 public:
@@ -56,6 +57,7 @@ public:
      * @return ArUco检测结果向量
      */
     std::vector<ArucoDetection> detectMarkers(const cv::Mat& img);
+    static bool IsAprilTagDictionary(int dict_id);
     
     /**
      * @brief 找到面积最大的ArUco标记

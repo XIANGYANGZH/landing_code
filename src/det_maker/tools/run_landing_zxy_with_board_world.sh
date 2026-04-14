@@ -12,13 +12,15 @@ TEXTURE_DIR="${MODEL_ROOT}/landing_board_zxy/materials/textures"
 mkdir -p "${TEXTURE_DIR}"
 
 python3 "${SCRIPT_DIR}/generate_multiscale_aruco_board.py" \
+  --dictionary-id 20 \
   --layout landing_zxy \
-  --board-width-mm 600 \
-  --board-height-mm 600 \
+  --board-width-mm 100 \
+  --board-height-mm 100 \
   --dpi 600 \
   --output-dir "${TEXTURE_DIR}"
 
 export GAZEBO_MODEL_PATH="${MODEL_ROOT}${GAZEBO_MODEL_PATH:+:${GAZEBO_MODEL_PATH}}"
+export GAZEBO_MODEL_DATABASE_URI="${GAZEBO_MODEL_DATABASE_URI:-}"
 export PX4_SITL_WORLD="${WORLD_FILE}"
 export ROS_VERSION="${ROS_VERSION:-1}"
 

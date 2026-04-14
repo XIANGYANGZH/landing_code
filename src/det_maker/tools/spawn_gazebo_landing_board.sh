@@ -16,9 +16,10 @@ POSE_Z="${3:-0.001}"
 mkdir -p "${TEXTURE_DIR}"
 
 python3 "${SCRIPT_DIR}/generate_multiscale_aruco_board.py" \
+  --dictionary-id 20 \
   --layout landing_zxy \
-  --board-width-mm 600 \
-  --board-height-mm 600 \
+  --board-width-mm 100 \
+  --board-height-mm 100 \
   --dpi 600 \
   --output-dir "${TEXTURE_DIR}"
 
