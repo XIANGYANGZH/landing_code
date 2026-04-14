@@ -5,8 +5,8 @@
   camera_source: "ros"   # USB: "0" or "/dev/video0"; RealSense: "realsense"; ROS sim: "ros" or "ros:/camera/image_raw"
   camera_topic: "/landing_zxy/usb_cam/image_raw"
   control_mode: "velocity"   # "position" or "velocity"
-  width: 1280
-  height: 720
+  width: 1920
+  height: 1080
   fps: 60
 
   # Visual landing pose estimation
@@ -14,7 +14,7 @@
   marker_size_m: 0.09
   max_reprojection_error_px: 8.0
   min_pnp_depth_m: 0.05
-  position_filter_alpha: 0.20
+  position_filter_alpha: 0.5
   yaw_filter_alpha: 0.25
   filter_reset_timeout_s: 1.0
   max_pose_age_s: 0.2
@@ -34,10 +34,12 @@
   # The landing target center coincides with the marker center.
   marker_layout:
     - { id: 10, size_m: 0.09, target_offset_x_m: 0.0, target_offset_y_m: 0.0, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
-  camera_fx: 1108.765426
-  camera_fy: 1108.765426
-  camera_cx: 639.5
-  camera_cy: 359.5
+  # Match the local Gazebo fpv_cam override:
+  # 1920x1080 pinhole camera with 120 deg horizontal FOV.
+  camera_fx: 554.256258
+  camera_fy: 554.256258
+  camera_cx: 959.5
+  camera_cy: 539.5
   camera_k1: 0.0
   camera_k2: 0.0
   camera_p1: 0.0
@@ -70,7 +72,7 @@
   search_height_m: 5.0
   xy_align_descent_threshold_m: 0.35
   xy_align_land_threshold_m: 0.08
-  land_commit_height_m: 0.8
+  land_commit_height_m: 0.2
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
   search_height_d_gain: 0.0
@@ -82,7 +84,7 @@
   unaligned_descent_rate_mps: 0.05
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
-  xy_velocity_p_gain: 1.00
+  xy_velocity_p_gain: 2.0
   xy_velocity_i_gain: 0.0
   xy_velocity_d_gain: 0.0
   max_xy_velocity_mps: 0.35

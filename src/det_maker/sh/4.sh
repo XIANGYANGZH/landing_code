@@ -9,4 +9,4 @@ source /opt/ros/noetic/setup.bash
 source "${WORKSPACE_DIR}/devel/setup.bash"
 source "${PROJECT_DIR}/tools/ros_local_env.sh"
 
-exec python3 "${WORKSPACE_DIR}/src/demo_try/offboard_keyboard.py"
+exec python3 "${PROJECT_DIR}/scripts/offboard_keyboard.py"

@@ -802,6 +802,7 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
     raw_body.x = offset_body[0];
     raw_body.y = offset_body[1];
     raw_body.z = offset_body[2];
+    info.raw_relative_body = raw_body;
     const geometry_msgs::Point filtered_body = FilterPoint(raw_body);
 
     geometry_msgs::Point marker_x_axis_body;

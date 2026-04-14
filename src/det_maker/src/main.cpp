@@ -255,7 +255,10 @@ std::string BuildVisionDebugText(const det_maker::StateMachineInput& input,
         << "  target_age_s: " << FormatDoubleOrNa(input.target.fresh, input.target.age_s, 3) << "\n";
     oss << "stable_frames: " << output.stable_marker_frames
         << " / " << g_autonomy_params.stable_detection_frames << "\n";
-    oss << "body_err_m: x=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.x, 3)
+    oss << "raw_body_err_m: x=" << FormatDoubleOrNa(input.target.pose_valid, input.target.raw_relative_body.x, 3)
+        << "  y=" << FormatDoubleOrNa(input.target.pose_valid, input.target.raw_relative_body.y, 3)
+        << "  z=" << FormatDoubleOrNa(input.target.pose_valid, input.target.raw_relative_body.z, 3) << "\n";
+    oss << "filtered_body_err_m: x=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.x, 3)
         << "  y=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.y, 3)
         << "  z=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.z, 3) << "\n";
     const bool vision_height_valid = input.target.pose_valid && std::isfinite(input.target.relative_body.z);
@@ -1108,6 +1111,7 @@ void publishThread(double publish_rate, ros::ServiceClient& mode_client) {
         sm_input.target.local_yaw_valid = current_target.local_yaw_valid;
         sm_input.target.body_yaw_valid = current_target.body_yaw_valid;
         sm_input.target.timestamp = current_target.timestamp;
+        sm_input.target.raw_relative_body = current_target.raw_relative_body;
         sm_input.target.relative_body = current_target.relative_body;
         sm_input.target.relative_local = current_target.relative_local;
         sm_input.target.reprojection_error = current_target.reprojection_error;

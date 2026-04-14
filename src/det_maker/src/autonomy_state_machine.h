@@ -175,6 +175,7 @@ struct LandingTargetObservation {
     bool local_yaw_valid = false;
     bool body_yaw_valid = false;
     bool fresh = false;
+    geometry_msgs::Point raw_relative_body;
     geometry_msgs::Point relative_body;
     geometry_msgs::Point relative_local;
     double reprojection_error = 0.0;
@@ -352,6 +353,8 @@ private:
     bool DetectRcManualTakeover(const StateMachineInput& input, int& max_delta_pwm);
     mavros_msgs::PositionTarget MakeVelocityCommand(const geometry_msgs::Vector3& linear_body_flu,
                                                     double yaw_rate_body_rad_s) const;
+    mavros_msgs::PositionTarget MakeLocalVelocityCommand(const geometry_msgs::Vector3& linear_local_enu,
+                                                         double yaw_rate_rad_s) const;
     void RecordVelocityCommand(const mavros_msgs::PositionTarget& velocity_target);
     void RecordPositionCommand(const geometry_msgs::PoseStamped& position_target);
     void PublishHoldSetpoint(const StateMachineInput& input,

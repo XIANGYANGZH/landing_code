@@ -83,6 +83,7 @@ if(realsense2_FOUND)
 endif()
 
 catkin_install_python(PROGRAMS
+    scripts/debug1.py
     scripts/debug_view.py
     scripts/launch_debug_terminals.py
     scripts/publish_gazebo_vision_pose.py

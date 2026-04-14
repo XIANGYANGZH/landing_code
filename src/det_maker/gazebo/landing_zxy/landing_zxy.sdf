@@ -1,0 +1,35 @@
+<?xml version='1.0'?>
+<sdf version='1.5'>
+  <model name='landing_zxy'>
+    <include>
+      <uri>model://iris</uri>
+    </include>
+
+    <include>
+      <uri>model://fpv_cam</uri>
+      <pose>0.0 0.0 -0.09 0 1.57079632679 0</pose>
+    </include>
+    <joint name="downward_camera_joint" type="fixed">
+      <parent>iris::base_link</parent>
+      <child>fpv_cam::link</child>
+    </joint>
+
+    <include>
+      <uri>model://sf10a</uri>
+      <pose>0.12 0.0 -0.05 0 0 0</pose>
+    </include>
+    <joint name="sf10a_joint" type="fixed">
+      <parent>iris::base_link</parent>
+      <child>sf10a::link</child>
+    </joint>
+
+    <include>
+      <uri>model://gps</uri>
+      <pose>0.0 0.0 0.0 0 0 0</pose>
+    </include>
+    <joint name="gps_joint" type="fixed">
+      <parent>iris::base_link</parent>
+      <child>gps::link</child>
+    </joint>
+  </model>
+</sdf>

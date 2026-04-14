@@ -48,6 +48,21 @@ geometry_msgs::Quaternion QuaternionFromYaw(double yaw_rad) {
     return tf2::toMsg(quat);
 }
 
+geometry_msgs::Point RotateBodyToLocal(const geometry_msgs::Point& point_body,
+                                       const geometry_msgs::Quaternion& orientation_local_from_body) {
+    tf2::Quaternion quat;
+    tf2::fromMsg(orientation_local_from_body, quat);
+    const tf2::Matrix3x3 rotation_local_from_body(quat);
+    const tf2::Vector3 body_vector(point_body.x, point_body.y, point_body.z);
+    const tf2::Vector3 local_vector = rotation_local_from_body * body_vector;
+
+    geometry_msgs::Point result;
+    result.x = local_vector.x();
+    result.y = local_vector.y();
+    result.z = local_vector.z();
+    return result;
+}
+
 geometry_msgs::Point ClampHorizontalStep(const geometry_msgs::Point& local_offset, double max_step_m) {
     geometry_msgs::Point clamped = local_offset;
     const double horizontal = std::sqrt(local_offset.x * local_offset.x + local_offset.y * local_offset.y);
@@ -476,6 +491,27 @@ mavros_msgs::PositionTarget AutonomyStateMachine::MakeVelocityCommand(
     // MAVROS converts ROS base_link (FLU) body-frame vectors to aircraft/PX4 body frame.
     velocity_cmd.velocity = linear_body_flu;
     velocity_cmd.yaw_rate = yaw_rate_body_rad_s;
+    return velocity_cmd;
+}
+
+mavros_msgs::PositionTarget AutonomyStateMachine::MakeLocalVelocityCommand(
+    const geometry_msgs::Vector3& linear_local_enu,
+    double yaw_rate_rad_s) const {
+    mavros_msgs::PositionTarget velocity_cmd;
+    velocity_cmd.header.stamp = ros::Time::now();
+    velocity_cmd.coordinate_frame = mavros_msgs::PositionTarget::FRAME_LOCAL_NED;
+    velocity_cmd.type_mask =
+        mavros_msgs::PositionTarget::IGNORE_PX |
+        mavros_msgs::PositionTarget::IGNORE_PY |
+        mavros_msgs::PositionTarget::IGNORE_PZ |
+        mavros_msgs::PositionTarget::IGNORE_AFX |
+        mavros_msgs::PositionTarget::IGNORE_AFY |
+        mavros_msgs::PositionTarget::IGNORE_AFZ |
+        mavros_msgs::PositionTarget::IGNORE_YAW;
+
+    // For local frames, MAVROS converts ROS local ENU velocity vectors to PX4 local NED.
+    velocity_cmd.velocity = linear_local_enu;
+    velocity_cmd.yaw_rate = yaw_rate_rad_s;
     return velocity_cmd;
 }
 
@@ -1140,40 +1176,30 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 state_ = AutonomyState::ABORTED;
                 break;
             }
-            if (HasFreshTargetPose(input) && (UseVelocityControl() || HasFreshPose(input))) {
+            if (HasFreshTargetPose(input) && HasFreshPose(input)) {
                 last_marker_seen_ = ros::Time::now();
                 stable_marker_frames_ = std::min(stable_marker_frames_ + 1, params_.stable_detection_frames * 4);
 
                 const double horizontal_error = std::sqrt(
-                    input.target.relative_body.x * input.target.relative_body.x +
-                    input.target.relative_body.y * input.target.relative_body.y);
+                    input.target.relative_local.x * input.target.relative_local.x +
+                    input.target.relative_local.y * input.target.relative_local.y);
                 const ros::Time now = ros::Time::now();
                 double current_height = 0.0;
                 const bool height_available = TryGetCurrentHeightMeters(input,
                                                                        current_height,
                                                                        params_.require_lidar_for_descent);
 
-                geometry_msgs::Point body_step = input.target.relative_body;
-                body_step.x *= params_.xy_position_gain;
-                body_step.y *= params_.xy_position_gain;
-                body_step.z = 0.0;
-                body_step = ClampHorizontalStep(body_step, params_.max_xy_step_m);
+                geometry_msgs::Point local_error = input.target.relative_local;
+                local_error.z = 0.0;
 
-                geometry_msgs::Point local_step = input.target.relative_local;
+                geometry_msgs::Point local_step = local_error;
                 local_step.x *= params_.xy_position_gain;
                 local_step.y *= params_.xy_position_gain;
-                local_step.z = 0.0;
                 local_step = ClampHorizontalStep(local_step, params_.max_xy_step_m);
 
-                const bool target_yaw_valid = UseVelocityControl()
-                    ? HasFreshTargetYawBody(input)
-                    : (HasFreshTargetYawLocal(input) && HasFreshPose(input));
-                const double target_yaw_measurement_rad = UseVelocityControl()
-                    ? input.target.marker_yaw_body_rad
-                    : input.target.marker_yaw_local_rad;
-                const double target_yaw_error_rad = UseVelocityControl()
-                    ? input.target.yaw_error_body_rad
-                    : input.target.yaw_error_rad;
+                const bool target_yaw_valid = HasFreshTargetYawLocal(input) && HasFreshPose(input);
+                const double target_yaw_measurement_rad = input.target.marker_yaw_local_rad;
+                const double target_yaw_error_rad = input.target.yaw_error_rad;
 
                 bool yaw_gate_ready = false;
                 double yaw_gate_hold_s = 0.0;
@@ -1222,16 +1248,17 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 const double descent_rate = horizontal_error <= params_.xy_align_descent_threshold_m
                     ? params_.aligned_descent_rate_mps
                     : params_.unaligned_descent_rate_mps;
+                const double land_commit_height_target = std::max(0.0, params_.land_commit_height_m);
                 if (UseVelocityControl()) {
                     geometry_msgs::Vector3 linear_cmd;
-                    linear_cmd.x = ComputeSymmetricPidCommand(body_step.x,
+                    linear_cmd.x = ComputeSymmetricPidCommand(local_error.x,
                                                              params_.xy_velocity_p_gain,
                                                              params_.xy_velocity_i_gain,
-                                                              params_.xy_velocity_d_gain,
-                                                              params_.max_xy_velocity_mps,
-                                                              now,
-                                                              xy_velocity_x_pid_state_);
-                    linear_cmd.y = ComputeSymmetricPidCommand(body_step.y,
+                                                             params_.xy_velocity_d_gain,
+                                                             params_.max_xy_velocity_mps,
+                                                             now,
+                                                             xy_velocity_x_pid_state_);
+                    linear_cmd.y = ComputeSymmetricPidCommand(local_error.y,
                                                               params_.xy_velocity_p_gain,
                                                               params_.xy_velocity_i_gain,
                                                               params_.xy_velocity_d_gain,
@@ -1240,18 +1267,25 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                                               xy_velocity_y_pid_state_);
                     linear_cmd.z = 0.0;
                     if (height_available) {
-                        // Keep the descent PID referenced to ground level.
-                        // land_commit_height_m is only the AUTO.LAND switch threshold,
-                        // not the vertical control target, otherwise vz tapers to zero
-                        // as the vehicle approaches the handoff height.
-                        linear_cmd.z = ComputeDescendingPidCommand(current_height,
-                                                                   0.0,
-                                                                   params_.descent_height_p_gain,
-                                                                   params_.descent_height_i_gain,
-                                                                   params_.descent_height_d_gain,
-                                                                   descent_rate,
-                                                                   now,
-                                                                   descent_height_pid_state_);
+                        if (current_height > land_commit_height_target) {
+                            // Approach the AUTO.LAND handoff height, then hold there while
+                            // land-commit conditions are evaluated. Continuing to drive to 0 m
+                            // lets the vehicle sink past the handoff gate and can push the tag
+                            // out of view before AUTO.LAND is accepted.
+                            linear_cmd.z = ComputeDescendingPidCommand(current_height,
+                                                                       land_commit_height_target,
+                                                                       params_.descent_height_p_gain,
+                                                                       params_.descent_height_i_gain,
+                                                                       params_.descent_height_d_gain,
+                                                                       descent_rate,
+                                                                       now,
+                                                                       descent_height_pid_state_);
+                            const double min_commit_approach_speed_mps = std::min(descent_rate, 0.05);
+                            linear_cmd.z = std::min(linear_cmd.z, -min_commit_approach_speed_mps);
+                        } else {
+                            linear_cmd.z = 0.0;
+                            descent_height_pid_state_ = PidState();
+                        }
                     } else {
                         descent_height_pid_state_ = PidState();
                         ROS_WARN_THROTTLE(1.0, "VISUAL_DESCENT waiting for fresh height source, freezing descent");
@@ -1266,7 +1300,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                             yaw_rate_limit);
                     }
 
-                    const mavros_msgs::PositionTarget velocity_target = MakeVelocityCommand(linear_cmd, yaw_rate_cmd);
+                    const mavros_msgs::PositionTarget velocity_target = MakeLocalVelocityCommand(linear_cmd, yaw_rate_cmd);
                     velocity_pub.publish(velocity_target);
                     output.published_command = true;
                     RecordVelocityCommand(velocity_target);
@@ -1278,7 +1312,13 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     desired_pose.pose.position.y += local_step.y;
 
                     if (height_available) {
-                        desired_pose.pose.position.z -= descent_rate / input.publish_rate;
+                        if (current_height > land_commit_height_target) {
+                            desired_pose.pose.position.z = std::max(
+                                land_commit_height_target,
+                                desired_pose.pose.position.z - descent_rate / input.publish_rate);
+                        } else {
+                            desired_pose.pose.position.z = input.current_pose.pose.position.z;
+                        }
                     } else {
                         ROS_WARN_THROTTLE(1.0, "VISUAL_DESCENT waiting for fresh height source, freezing descent");
                     }
@@ -1300,10 +1340,13 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 }
 
                 ROS_INFO_THROTTLE(0.5,
-                    "Visual descent: body err=(%.2f, %.2f, %.2f)m height=%.2fm reproj=%.2f age=%.3fs yaw_gate=%s",
+                    "Visual descent: body err=(%.2f, %.2f, %.2f)m local err=(%.2f, %.2f, %.2f)m height=%.2fm reproj=%.2f age=%.3fs yaw_gate=%s",
                     input.target.relative_body.x,
                     input.target.relative_body.y,
                     input.target.relative_body.z,
+                    input.target.relative_local.x,
+                    input.target.relative_local.y,
+                    input.target.relative_local.z,
                     current_height,
                     input.target.reprojection_error,
                     input.target.age_s,

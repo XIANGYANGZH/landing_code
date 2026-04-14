@@ -34,6 +34,7 @@ struct TargetInfo {
     double marker_yaw_body_rad;
     double yaw_error_rad;
     double yaw_error_body_rad;
+    geometry_msgs::Point raw_relative_body;
     geometry_msgs::Point relative_body;
     geometry_msgs::Point relative_local;
     ros::Time timestamp;
@@ -56,6 +57,9 @@ struct TargetInfo {
           marker_yaw_body_rad(0.0),
           yaw_error_rad(0.0),
           yaw_error_body_rad(0.0) {
+        raw_relative_body.x = 0.0;
+        raw_relative_body.y = 0.0;
+        raw_relative_body.z = 0.0;
         relative_body.x = 0.0;
         relative_body.y = 0.0;
         relative_body.z = 0.0;
@@ -83,6 +87,9 @@ struct TargetInfo {
           marker_yaw_body_rad(0.0),
           yaw_error_rad(0.0),
           yaw_error_body_rad(0.0) {
+        raw_relative_body.x = 0.0;
+        raw_relative_body.y = 0.0;
+        raw_relative_body.z = 0.0;
         relative_body.x = 0.0;
         relative_body.y = 0.0;
         relative_body.z = 0.0;
