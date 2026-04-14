@@ -69,10 +69,10 @@
   # One-key return + precision landing state machine
   # For AUTO.RTL, if dock_lat/lon/alt is not configured the node will use home_position as the return/handoff target.
   mission_handoff_radius_m: 3.0
-  search_height_m: 2.5
+  search_height_m: 2.0
   xy_align_descent_threshold_m: 0.35
   xy_align_land_threshold_m: 0.08
-  land_commit_height_m: 0.2
+  land_commit_height_m: 0.25
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
   search_height_d_gain: 0.0
@@ -107,22 +107,23 @@
   max_yaw_step_deg: 6.0
   yaw_control_engage_xy_threshold_m: 0.20
   yaw_control_stable_delta_deg: 5.0
-  yaw_control_stable_hold_time_s: 0.3
+  yaw_control_stable_hold_time_s: 0.6
   yaw_align_land_threshold_deg: 15.0
   land_commit_max_horizontal_speed_mps: 0.08
   land_commit_max_vertical_speed_mps: 0.08
   land_commit_max_yaw_rate_deg_s: 10.0
-  land_commit_hold_time_s: 0.8
+  land_commit_hold_time_s: 0.3
   max_target_age_s: 0.35
   marker_lost_timeout_s: 1.5
-  stable_detection_frames: 4
+  search_stable_detection_frames: 1
+  land_commit_stable_detection_frames: 2
   descent_recovery_enabled: true
   descent_recovery_attempts_max: 2
   descent_recovery_safe_hover_height_m: 6.0
   descent_recovery_height_tolerance_m: 0.05
   require_lidar_for_descent: false
   allow_auto_capture_dock_from_gps: false
-  allow_home_position_as_dock: false
+  allow_home_position_as_dock: true
   require_mission_waypoint_context_for_handoff: true
   mission_handoff_waypoint_margin: 1
 

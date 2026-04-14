@@ -138,6 +138,11 @@ struct AutonomyParameters {
     double land_commit_hold_time_s = 0.5;
     double max_target_age_s = 0.25;
     double marker_lost_timeout_s = 0.8;
+    // Minimum consecutive valid marker frames required to leave SEARCH_MARKER.
+    int search_stable_detection_frames = 5;
+    // Minimum consecutive valid marker frames required by LAND_COMMIT gate.
+    int land_commit_stable_detection_frames = 5;
+    // Legacy fallback parameter. Kept for backward-compatible loading only.
     int stable_detection_frames = 5;
     bool descent_recovery_enabled = true;
     int descent_recovery_attempts_max = 2;
@@ -400,6 +405,10 @@ private:
     bool mission_final_waypoint_ready_for_handoff_ = false;
     bool offboard_entry_inhibited_ = false;
     bool preoffboard_mode_request_pending_ = false;
+    bool enforce_search_height_before_detection_ = false;
+    bool resumable_return_mode_valid_ = false;
+    std::string resumable_return_mode_;
+    bool last_return_home_requested_input_ = false;
     std::string dock_target_source_ = "none";
 };
 

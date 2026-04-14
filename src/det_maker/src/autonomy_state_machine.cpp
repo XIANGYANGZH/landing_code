@@ -118,6 +118,11 @@ DockTarget AutonomyStateMachine::GetDockTarget() const {
 
 void AutonomyStateMachine::SetState(AutonomyState state) {
     state_ = state;
+    if (state == AutonomyState::IDLE) {
+        // External reset to IDLE (e.g. keyboard R/L) should be treated as a
+        // fresh request window in the next Step cycle.
+        last_return_home_requested_input_ = false;
+    }
 }
 
 AutonomyState AutonomyStateMachine::GetState() const {
@@ -622,6 +627,8 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         mission_final_waypoint_ready_for_handoff_ = false;
         offboard_entry_inhibited_ = false;
         preoffboard_mode_request_pending_ = false;
+        resumable_return_mode_valid_ = false;
+        resumable_return_mode_.clear();
         descent_recovery_attempts_ = 0;
     }
 
@@ -634,33 +641,74 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
     }
 
     if (!input.publishing_enabled) {
+        last_return_home_requested_input_ = input.return_home_requested;
         return output;
+    }
+
+    const bool return_home_request_rising_edge =
+        input.return_home_requested && !last_return_home_requested_input_;
+    last_return_home_requested_input_ = input.return_home_requested;
+    if (return_home_request_rising_edge) {
+        // Start each R-key return request with a fresh return-mode decision.
+        active_return_mode_.clear();
+        return_mode_switch_pending_ = false;
+        mission_final_waypoint_ready_for_handoff_ = false;
+        preoffboard_mode_request_pending_ = false;
     }
 
     if (state_ == AutonomyState::IDLE) {
         if (input.return_home_requested) {
-            active_return_mode_ = configured_return_mode;
+            // Keep previously selected mode while waiting for the mode switch ack.
+            // Select a new return mode only when this return flow just started.
+            if (active_return_mode_.empty()) {
+                const bool force_immediate_rtl_from_mission =
+                    (configured_return_mode == "AUTO.MISSION") &&
+                    HasFreshState(input) &&
+                    (input.current_state.mode == "AUTO.MISSION");
+                const bool use_resumable_return_mode =
+                    !force_immediate_rtl_from_mission &&
+                    (configured_return_mode == "AUTO.MISSION") &&
+                    resumable_return_mode_valid_ &&
+                    !resumable_return_mode_.empty();
+                if (force_immediate_rtl_from_mission) {
+                    active_return_mode_ = "AUTO.RTL";
+                    resumable_return_mode_valid_ = false;
+                    resumable_return_mode_.clear();
+                    ROS_INFO_THROTTLE(1.0,
+                                      "R pressed while in AUTO.MISSION, escalating return priority to AUTO.RTL");
+                } else {
+                    active_return_mode_ = use_resumable_return_mode
+                        ? resumable_return_mode_
+                        : configured_return_mode;
+                    if (use_resumable_return_mode) {
+                        ROS_INFO_THROTTLE(1.0,
+                                          "Resuming interrupted return flow with mode=%s after manual takeover",
+                                          active_return_mode_.c_str());
+                    }
+                }
+            }
             return_mode_switch_pending_ = false;
             mission_final_waypoint_ready_for_handoff_ = false;
             preoffboard_mode_request_pending_ = false;
+            const std::string& requested_return_mode = active_return_mode_;
 
             if ((!dock_target_.valid || dock_target_.auto_captured) &&
                 HasFreshHomePosition(input) &&
-                (params_.allow_home_position_as_dock || configured_return_mode == "AUTO.RTL")) {
+                (params_.allow_home_position_as_dock || requested_return_mode == "AUTO.RTL")) {
                 UpdateDockTargetFromHomePosition(input.current_home_position);
             }
             if (!dock_target_.valid &&
-                configured_return_mode != "AUTO.RTL" &&
+                requested_return_mode != "AUTO.RTL" &&
                 params_.allow_auto_capture_dock_from_gps &&
                 HasFreshGps(input)) {
                 UpdateDockTargetFromGps(input.current_gps);
             }
 
             if (!dock_target_.valid) {
-                if (configured_return_mode == "AUTO.RTL") {
+                if (requested_return_mode == "AUTO.RTL") {
                     ROS_WARN_THROTTLE(1.0,
                                       "Return flow requires a dock target; configure dock_lat/lon/alt or wait for a fresh home_position for %s",
-                                      configured_return_mode.c_str());
+                                      requested_return_mode.c_str());
                 } else {
                     ROS_WARN_THROTTLE(1.0,
                                       "Return flow requires configured dock GPS; set dock_lat/lon/alt or enable home_position/dock auto capture");
@@ -674,6 +722,8 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
 
             if (IsFlightModeConfirmed(input, active_return_mode_)) {
                 state_ = AutonomyState::RETURN_BY_MISSION;
+                resumable_return_mode_valid_ = false;
+                resumable_return_mode_.clear();
             } else {
                 RequestFlightMode(mode_client, active_return_mode_);
             }
@@ -730,11 +780,14 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         if (state_ == AutonomyState::PREPARE_OFFBOARD) {
             descent_recovery_attempts_ = 0;
             output.recovery_status_text = "recovery_reset";
+            resumable_return_mode_valid_ = false;
+            resumable_return_mode_.clear();
         }
         if (state_ == AutonomyState::IDLE || state_ == AutonomyState::LANDED || state_ == AutonomyState::ABORTED) {
             search_anchor_valid_ = false;
             search_anchor_height_m_ = 0.0;
             search_anchor_height_valid_ = false;
+            enforce_search_height_before_detection_ = false;
             last_command_valid_ = false;
             last_command_type_ = LastCommandType::NONE;
             ResetVelocityPidStates();
@@ -790,6 +843,11 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     RequestFlightMode(mode_client, return_mode);
                     break;
                 } else {
+                    if (params_.return_flight_mode == "AUTO.MISSION" &&
+                        !return_mode.empty()) {
+                        resumable_return_mode_valid_ = true;
+                        resumable_return_mode_ = return_mode;
+                    }
                     ROS_WARN_THROTTLE(1.0,
                                       "Return mode switch to %s was interrupted (current mode=%s), handing control back to pilot",
                                       return_mode.c_str(),
@@ -801,12 +859,19 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     return_mode_switch_pending_ = false;
                     mission_final_waypoint_ready_for_handoff_ = false;
                     mission_handoff_since_ = ros::Time(0);
-                    state_ = AutonomyState::ABORTED;
+                    // During return flight (not search/descent), manual takeover should
+                    // hand control back cleanly without latching ABORT protection.
+                    state_ = AutonomyState::IDLE;
                     break;
                 }
             }
 
             if (!IsFlightModeConfirmed(input, return_mode)) {
+                if (params_.return_flight_mode == "AUTO.MISSION" &&
+                    !return_mode.empty()) {
+                    resumable_return_mode_valid_ = true;
+                    resumable_return_mode_ = return_mode;
+                }
                 ROS_WARN_THROTTLE(1.0,
                                   "Return mode %s exited during autonomous return (current mode=%s), handing control back to pilot",
                                   return_mode.c_str(),
@@ -818,7 +883,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 active_return_mode_.clear();
                 return_mode_switch_pending_ = false;
                 mission_final_waypoint_ready_for_handoff_ = false;
-                state_ = AutonomyState::ABORTED;
+                // During return flight (not search/descent), manual takeover should
+                // hand control back cleanly without latching ABORT protection.
+                state_ = AutonomyState::IDLE;
                 break;
             }
 
@@ -944,7 +1011,17 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 break;
             }
             if (!IsFlightModeConfirmed(input, "OFFBOARD")) {
-                if (input.current_state.mode == "AUTO.MISSION" || input.current_state.mode == "AUTO.RTL") {
+                if (!IsModeAllowedForOffboardEntry(input)) {
+                    if (!active_return_mode_.empty() && !preoffboard_mode_request_pending_) {
+                        ROS_WARN_THROTTLE(1.0,
+                                          "Landing flow manually taken over before OFFBOARD (mode=%s), inhibiting further OFFBOARD entry",
+                                          input.current_state.mode.c_str());
+                        offboard_entry_inhibited_ = true;
+                        output.return_home_requested = false;
+                        output.precision_landing_requested = false;
+                        state_ = AutonomyState::ABORTED;
+                        break;
+                    }
                     ROS_INFO_THROTTLE(1.0,
                                       "Preparing visual landing, requesting %s before OFFBOARD (current mode=%s)",
                                       params_.manual_takeover_mode.c_str(),
@@ -971,15 +1048,6 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         break;
                     }
                     preoffboard_mode_request_pending_ = false;
-                } else {
-                    ROS_WARN_THROTTLE(1.0,
-                                      "Landing flow manually taken over before OFFBOARD (mode=%s), inhibiting further OFFBOARD entry",
-                                      input.current_state.mode.c_str());
-                    offboard_entry_inhibited_ = true;
-                    output.return_home_requested = false;
-                    output.precision_landing_requested = false;
-                    state_ = AutonomyState::ABORTED;
-                    break;
                 }
             }
 
@@ -992,6 +1060,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             if (IsFlightModeConfirmed(input, "OFFBOARD")) {
                 preoffboard_mode_request_pending_ = false;
                 offboard_prepare_started_ = ros::Time(0);
+                // In return-flow handoff, force SEARCH_MARKER to first reach configured
+                // search height before accepting marker detections.
+                enforce_search_height_before_detection_ = !active_return_mode_.empty();
                 state_ = AutonomyState::SEARCH_MARKER;
             } else if ((ros::Time::now() - offboard_prepare_started_).toSec() >= 1.0) {
                 RequestFlightMode(mode_client, "OFFBOARD");
@@ -1047,7 +1118,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                                                    current_height,
                                                                    false);
             const ros::Time now = ros::Time::now();
-            const bool target_visible = HasFreshTargetPose(input);
+            bool target_visible = HasFreshTargetPose(input);
             if (!search_anchor_valid_) {
                 search_anchor_pose_ = input.current_pose;
                 search_anchor_valid_ = true;
@@ -1072,6 +1143,26 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                                  current_height,
                                                  params_.search_height_m,
                                                  search_pattern_state_);
+                }
+
+                if (enforce_search_height_before_detection_) {
+                    const double search_height_target_m = std::max(0.0, params_.search_height_m);
+                    const double search_height_tol_m =
+                        std::max(0.0, params_.search_pattern.height_reached_tolerance_m);
+                    const bool search_height_reached =
+                        std::abs(current_height - search_height_target_m) <= search_height_tol_m;
+                    if (!search_height_reached) {
+                        target_visible = false;
+                        ROS_INFO_THROTTLE(1.0,
+                                          "SEARCH_MARKER enforcing pre-search height: current=%.2fm target=%.2fm tol=%.2fm",
+                                          current_height,
+                                          search_height_target_m,
+                                          search_height_tol_m);
+                    } else {
+                        enforce_search_height_before_detection_ = false;
+                        ROS_INFO("SEARCH_MARKER reached configured search height %.2fm, enabling marker detection",
+                                 search_height_target_m);
+                    }
                 }
 
                 double search_hold_height_target_m = search_pattern_state_.hold_height_target_m;
@@ -1150,7 +1241,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             if (target_visible) {
                 last_marker_seen_ = now;
                 stable_marker_frames_++;
-                if (stable_marker_frames_ >= params_.stable_detection_frames) {
+                if (stable_marker_frames_ >= params_.search_stable_detection_frames) {
                     state_ = AutonomyState::VISUAL_DESCENT;
                 }
             } else {
@@ -1186,7 +1277,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             }
             if (HasFreshTargetPose(input) && HasFreshPose(input)) {
                 last_marker_seen_ = ros::Time::now();
-                stable_marker_frames_ = std::min(stable_marker_frames_ + 1, params_.stable_detection_frames * 4);
+                const int stable_frame_cap =
+                    std::max(params_.search_stable_detection_frames,
+                             params_.land_commit_stable_detection_frames) * 4;
+                stable_marker_frames_ = std::min(stable_marker_frames_ + 1, std::max(4, stable_frame_cap));
 
                 const double horizontal_error = std::sqrt(
                     input.target.relative_local.x * input.target.relative_local.x +
@@ -1385,22 +1479,20 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         vertical_speed <= params_.land_commit_max_vertical_speed_mps &&
                         yaw_rate_abs <= DegToRad(params_.land_commit_max_yaw_rate_deg_s);
                 }
-                // Relaxed LAND_COMMIT gate for indoor bring-up:
-                // only require fresh height and stable visual detection.
-                //
-                // Keep the stricter XY / yaw / velocity checks below as comments,
-                // so we can restore the full gate later if needed.
+                // Partially restored LAND_COMMIT gate:
+                // require fresh height + stable visual detection + XY alignment.
+                // Keep yaw / velocity unconstrained for now.
                 const bool land_commit_window_ok =
                     height_available &&
                     current_height <= params_.land_commit_height_m &&
-                    stable_marker_frames_ >= params_.stable_detection_frames;
-                    // horizontal_error <= params_.xy_align_land_threshold_m &&
+                    stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
+                    horizontal_error <= params_.xy_align_land_threshold_m;
                     // yaw_aligned &&
                     // velocity_stable;
                 const bool land_commit_geometry_ready =
-                    height_available;
-                    // current_height <= params_.land_commit_height_m &&
-                    // stable_marker_frames_ >= params_.stable_detection_frames &&
+                    height_available &&
+                    current_height <= params_.land_commit_height_m &&
+                    stable_marker_frames_ >= params_.land_commit_stable_detection_frames;
                     // horizontal_error <= params_.xy_align_land_threshold_m &&
                     // yaw_aligned;
                 if (land_commit_window_ok) {
@@ -1433,16 +1525,32 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         RequestFlightMode(mode_client, "AUTO.LAND");
                     }
                 } else {
-                    if (land_commit_geometry_ready) {
-                        output.land_commit_gate_text = "Land gate: waiting stable target / height";
-                    } else if (!height_available) {
+                    if (!height_available) {
                         output.land_commit_gate_text = "Land gate: blocked waiting lidar";
+                    } else if (current_height > params_.land_commit_height_m) {
+                        std::ostringstream oss;
+                        oss << std::fixed << std::setprecision(2)
+                            << "Land gate: waiting height <= " << params_.land_commit_height_m << "m";
+                        output.land_commit_gate_text = oss.str();
+                    } else if (stable_marker_frames_ < params_.land_commit_stable_detection_frames) {
+                        std::ostringstream oss;
+                        oss << "Land gate: waiting stable target "
+                            << stable_marker_frames_ << "/" << params_.land_commit_stable_detection_frames;
+                        output.land_commit_gate_text = oss.str();
+                    } else if (land_commit_geometry_ready) {
+                        std::ostringstream oss;
+                        oss << std::fixed << std::setprecision(2)
+                            << "Land gate: waiting XY align err=" << horizontal_error
+                            << "m <= " << params_.xy_align_land_threshold_m << "m";
+                        output.land_commit_gate_text = oss.str();
                     }
                     land_commit_conditions_since_ = ros::Time(0);
                 }
             } else if (last_command_valid_ &&
                        (ros::Time::now() - last_marker_seen_).toSec() <= params_.marker_lost_timeout_s) {
-                stable_marker_frames_ = 0;
+                // Treat short target dropouts as transient flicker instead of a full reset.
+                // This prevents LAND_COMMIT gating from being starved by single-frame misses.
+                stable_marker_frames_ = std::max(0, stable_marker_frames_ - 1);
                 ResetVelocityPidStates();
                 land_commit_conditions_since_ = ros::Time(0);
                 yaw_stable_since_ = ros::Time(0);
@@ -1480,6 +1588,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     output.search_pattern_status_text = "reenter_search_after_descent_loss";
                     ROS_WARN_THROTTLE(1.0,
                                       "Marker lost for too long during descent, returning directly to SEARCH_MARKER because descent recovery is disabled");
+                    enforce_search_height_before_detection_ = false;
                     state_ = AutonomyState::SEARCH_MARKER;
                 } else if (descent_recovery_attempts_ <
                            std::max(0, params_.descent_recovery_attempts_max)) {
@@ -1493,6 +1602,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                       "Marker lost for too long during descent, recovery attempt %d/%d: returning to SEARCH_MARKER at safe search height",
                                       descent_recovery_attempts_,
                                       std::max(0, params_.descent_recovery_attempts_max));
+                    enforce_search_height_before_detection_ = false;
                     state_ = AutonomyState::SEARCH_MARKER;
                 } else {
                     output.recovery_decision_pending = true;

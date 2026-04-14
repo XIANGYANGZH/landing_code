@@ -250,11 +250,17 @@ std::string BuildVisionDebugText(const det_maker::StateMachineInput& input,
                                  const det_maker::StateMachineOutput& output) {
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(3);
+    const bool land_phase =
+        (output.state == det_maker::AutonomyState::VISUAL_DESCENT) ||
+        (output.state == det_maker::AutonomyState::LAND_COMMIT);
+    const int stable_required = land_phase
+        ? g_autonomy_params.land_commit_stable_detection_frames
+        : g_autonomy_params.search_stable_detection_frames;
     oss << "Vision / Landing\n";
     oss << "target_fresh: " << BoolText(input.target.fresh)
         << "  target_age_s: " << FormatDoubleOrNa(input.target.fresh, input.target.age_s, 3) << "\n";
     oss << "stable_frames: " << output.stable_marker_frames
-        << " / " << g_autonomy_params.stable_detection_frames << "\n";
+        << " / " << stable_required << "\n";
     oss << "raw_body_err_m: x=" << FormatDoubleOrNa(input.target.pose_valid, input.target.raw_relative_body.x, 3)
         << "  y=" << FormatDoubleOrNa(input.target.pose_valid, input.target.raw_relative_body.y, 3)
         << "  z=" << FormatDoubleOrNa(input.target.pose_valid, input.target.raw_relative_body.z, 3) << "\n";
@@ -351,7 +357,12 @@ det_maker::VisionUiState BuildVisionUiState() {
     ui_state.target_fresh = g_target_fresh.load();
     ui_state.target_age_s = g_target_age_s.load();
     ui_state.stable_marker_frames = g_stable_marker_frames.load();
-    ui_state.stable_detection_frames_required = g_autonomy_params.stable_detection_frames;
+    const bool land_phase =
+        (ui_state.autonomy_state == det_maker::AutonomyState::VISUAL_DESCENT) ||
+        (ui_state.autonomy_state == det_maker::AutonomyState::LAND_COMMIT);
+    ui_state.stable_detection_frames_required = land_phase
+        ? g_autonomy_params.land_commit_stable_detection_frames
+        : g_autonomy_params.search_stable_detection_frames;
     ui_state.descent_recovery_attempts = g_descent_recovery_attempts.load();
     ui_state.yaw_gate_ready = g_yaw_gate_ready.load();
     ui_state.yaw_gate_hold_s = g_yaw_gate_hold_s.load();
@@ -702,7 +713,17 @@ bool loadParameters(ros::NodeHandle& nh,
                      0.5);
     nh.param<double>("parameters/max_target_age_s", g_autonomy_params.max_target_age_s, 0.25);
     nh.param<double>("parameters/marker_lost_timeout_s", g_autonomy_params.marker_lost_timeout_s, 0.8);
-    nh.param<int>("parameters/stable_detection_frames", g_autonomy_params.stable_detection_frames, 5);
+    int legacy_stable_detection_frames = g_autonomy_params.stable_detection_frames;
+    nh.param<int>("parameters/stable_detection_frames",
+                  legacy_stable_detection_frames,
+                  g_autonomy_params.stable_detection_frames);
+    g_autonomy_params.stable_detection_frames = legacy_stable_detection_frames;
+    nh.param<int>("parameters/search_stable_detection_frames",
+                  g_autonomy_params.search_stable_detection_frames,
+                  legacy_stable_detection_frames);
+    nh.param<int>("parameters/land_commit_stable_detection_frames",
+                  g_autonomy_params.land_commit_stable_detection_frames,
+                  legacy_stable_detection_frames);
     nh.param<bool>("parameters/descent_recovery_enabled",
                    g_autonomy_params.descent_recovery_enabled,
                    true);
@@ -787,6 +808,10 @@ bool loadParameters(ros::NodeHandle& nh,
     if (g_autonomy_params.return_flight_mode.empty()) {
         g_autonomy_params.return_flight_mode = "AUTO.RTL";
     }
+    g_autonomy_params.search_stable_detection_frames =
+        std::max(1, g_autonomy_params.search_stable_detection_frames);
+    g_autonomy_params.land_commit_stable_detection_frames =
+        std::max(1, g_autonomy_params.land_commit_stable_detection_frames);
     std::transform(g_autonomy_params.search_pattern.type.begin(),
                    g_autonomy_params.search_pattern.type.end(),
                    g_autonomy_params.search_pattern.type.begin(),
@@ -897,6 +922,10 @@ bool loadParameters(ros::NodeHandle& nh,
     ROS_INFO("Target freshness: max age=%.3fs lost timeout=%.3fs",
              g_autonomy_params.max_target_age_s,
              g_autonomy_params.marker_lost_timeout_s);
+    ROS_INFO("Stable-frame gates: search=%d land_commit=%d (legacy stable_detection_frames=%d)",
+             g_autonomy_params.search_stable_detection_frames,
+             g_autonomy_params.land_commit_stable_detection_frames,
+             g_autonomy_params.stable_detection_frames);
     ROS_INFO("Safety gates: require_lidar=%s auto_capture_gps=%s auto_capture_home=%s require_mission_wp=%s wp_margin=%d mode_retry=%.2fs handoff_hold=%.2fs",
              g_autonomy_params.require_lidar_for_descent ? "true" : "false",
              g_autonomy_params.allow_auto_capture_dock_from_gps ? "true" : "false",

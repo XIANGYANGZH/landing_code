@@ -143,7 +143,8 @@ void InitializeSearchPatternState(const SearchPatternConfig& config,
     } else if (state.hold_height_target_m <= 1e-6) {
         state.hold_height_target_m = std::max(0.0, current_height_m);
         state.phase = SearchPatternPhase::STAGE1;
-    } else if (current_height_m >= state.hold_height_target_m - std::max(0.0, config.height_reached_tolerance_m)) {
+    } else if (std::abs(current_height_m - state.hold_height_target_m) <=
+               std::max(0.0, config.height_reached_tolerance_m)) {
         state.phase = SearchPatternPhase::STAGE1;
     }
 }
