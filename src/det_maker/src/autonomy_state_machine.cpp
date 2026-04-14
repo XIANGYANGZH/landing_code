@@ -908,7 +908,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         output.precision_landing_requested = false;
                         state_ = AutonomyState::ABORTED;
                     } else if (IsModeAllowedForOffboardEntry(input)) {
-                        preoffboard_mode_request_pending_ = false;
+                        // We may already be in ALTCTL/POSCTL when mission handoff triggers.
+                        // Mark pre-offboard as pending to avoid false "manual takeover" abort
+                        // on the first PREPARE_OFFBOARD cycle.
+                        preoffboard_mode_request_pending_ = true;
                         state_ = AutonomyState::PREPARE_OFFBOARD;
                     } else {
                         preoffboard_mode_request_pending_ = true;
@@ -952,7 +955,12 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 }
 
                 if (IsModeAllowedForOffboardEntry(input)) {
-                    if (!active_return_mode_.empty() && !preoffboard_mode_request_pending_) {
+                    const bool expected_preoffboard_mode =
+                        (input.current_state.mode == params_.manual_takeover_mode) ||
+                        (input.current_state.mode == "OFFBOARD");
+                    if (!active_return_mode_.empty() &&
+                        !preoffboard_mode_request_pending_ &&
+                        !expected_preoffboard_mode) {
                         ROS_WARN_THROTTLE(1.0,
                                           "Landing flow manually taken over before OFFBOARD (mode=%s), inhibiting further OFFBOARD entry",
                                           input.current_state.mode.c_str());

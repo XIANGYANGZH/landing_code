@@ -69,7 +69,7 @@
   # One-key return + precision landing state machine
   # For AUTO.RTL, if dock_lat/lon/alt is not configured the node will use home_position as the return/handoff target.
   mission_handoff_radius_m: 3.0
-  search_height_m: 5.0
+  search_height_m: 2.5
   xy_align_descent_threshold_m: 0.35
   xy_align_land_threshold_m: 0.08
   land_commit_height_m: 0.2
@@ -84,9 +84,9 @@
   unaligned_descent_rate_mps: 0.05
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
-  xy_velocity_p_gain: 2.0
-  xy_velocity_i_gain: 0.0
-  xy_velocity_d_gain: 0.0
+  xy_velocity_p_gain: 3.0
+  xy_velocity_i_gain: 0.2
+  xy_velocity_d_gain: 0.3
   max_xy_velocity_mps: 0.35
   search_pattern_enabled: true
   search_pattern_type: "figure8"

@@ -12,9 +12,9 @@ rosrun mavros mavparam set COM_OBL_RC_ACT 5
 
 echo "[PX4 tune] Applying hover-stability profile"
 rosrun mavros mavparam set MPC_XY_P 1.20
-rosrun mavros mavparam set MPC_XY_VEL_P_ACC 2.40
+rosrun mavros mavparam set MPC_XY_VEL_P_ACC 5.00
 rosrun mavros mavparam set MPC_XY_VEL_I_ACC 0.35
-rosrun mavros mavparam set MPC_XY_VEL_D_ACC 0.22
+rosrun mavros mavparam set MPC_XY_VEL_D_ACC 0.60
 rosrun mavros mavparam set MPC_ACC_HOR 4.00
 rosrun mavros mavparam set MPC_JERK_MAX 10.00
 

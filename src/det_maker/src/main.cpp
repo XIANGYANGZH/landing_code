@@ -261,16 +261,15 @@ std::string BuildVisionDebugText(const det_maker::StateMachineInput& input,
     oss << "filtered_body_err_m: x=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.x, 3)
         << "  y=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.y, 3)
         << "  z=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_body.z, 3) << "\n";
+    oss << "filtered_local_err_m: x=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_local.x, 3)
+        << "  y=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_local.y, 3)
+        << "  z=" << FormatDoubleOrNa(input.target.pose_valid, input.target.relative_local.z, 3) << "\n";
     const bool vision_height_valid = input.target.pose_valid && std::isfinite(input.target.relative_body.z);
     oss << "vision_height_m: "
         << FormatDoubleOrNa(vision_height_valid, vision_height_valid ? std::max(0.0, -input.target.relative_body.z) : 0.0, 3)
         << "  reproj_px: " << FormatDoubleOrNa(input.target.pose_valid, input.target.reprojection_error, 2) << "\n";
-    const bool yaw_valid = g_autonomy_params.control_mode == det_maker::ControlMode::VELOCITY
-        ? input.target.body_yaw_valid
-        : input.target.local_yaw_valid;
-    const double yaw_error_rad = g_autonomy_params.control_mode == det_maker::ControlMode::VELOCITY
-        ? input.target.yaw_error_body_rad
-        : input.target.yaw_error_rad;
+    const bool yaw_valid = input.target.local_yaw_valid;
+    const double yaw_error_rad = input.target.yaw_error_rad;
     oss << "yaw_error_rad: " << FormatDoubleOrNa(yaw_valid, yaw_error_rad, 3)
         << "  yaw_gate_ready: " << BoolText(output.yaw_gate_ready)
         << "  yaw_gate_hold_s: " << FormatDoubleOrNa(true, output.yaw_gate_hold_s, 2) << "\n";

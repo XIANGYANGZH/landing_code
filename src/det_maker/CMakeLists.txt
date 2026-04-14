@@ -86,6 +86,9 @@ catkin_install_python(PROGRAMS
     scripts/debug1.py
     scripts/debug_view.py
     scripts/launch_debug_terminals.py
+    scripts/mission_publish.py
+    scripts/plot_tracking.py
     scripts/publish_gazebo_vision_pose.py
+    scripts/sim_rc.py
     DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
