@@ -3,10 +3,22 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+LOCAL_SIM_DIR="${PROJECT_DIR}/sim_bundle"
+LOCAL_PX4_BUILD="${LOCAL_SIM_DIR}/px4_sitl"
+LOCAL_GAZEBO_MODELS="${LOCAL_SIM_DIR}/models"
+
 PX4_DIR="${PX4_DIR:-/home/zxy/my_project/PX4-Autopilot}"
 PX4_BUILD_DIR="${PX4_BUILD_DIR:-${PX4_DIR}/build/px4_sitl_default}"
 PX4_GAZEBO_MODELS="${PX4_DIR}/Tools/simulation/gazebo-classic/sitl_gazebo-classic/models"
 PX4_GAZEBO_BUILD="${PX4_BUILD_DIR}/build_gazebo-classic"
+
+if [[ -d "${LOCAL_PX4_BUILD}" ]]; then
+    PX4_GAZEBO_BUILD="${LOCAL_PX4_BUILD}/build_gazebo-classic"
+fi
+
+if [[ -d "${LOCAL_GAZEBO_MODELS}" ]]; then
+    PX4_GAZEBO_MODELS="${LOCAL_GAZEBO_MODELS}"
+fi
 
 export ROS_MASTER_URI="${ROS_MASTER_URI:-http://localhost:11311}"
 export ROS_HOSTNAME="${ROS_HOSTNAME:-127.0.0.1}"

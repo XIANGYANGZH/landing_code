@@ -6,6 +6,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MODEL_ROOT="${PROJECT_DIR}/gazebo"
 MODEL_DIR="${MODEL_ROOT}/landing_board_zxy"
 TEXTURE_DIR="${MODEL_DIR}/materials/textures"
+LOCAL_MODEL_ROOT="${PROJECT_DIR}/sim_bundle/models"
 
 WORLD_NAME="${WORLD_NAME:-default}"
 MODEL_NAME="${MODEL_NAME:-landing_board_zxy}"
@@ -23,7 +24,11 @@ python3 "${SCRIPT_DIR}/generate_multiscale_aruco_board.py" \
   --dpi 600 \
   --output-dir "${TEXTURE_DIR}"
 
-export GAZEBO_MODEL_PATH="${MODEL_ROOT}${GAZEBO_MODEL_PATH:+:${GAZEBO_MODEL_PATH}}"
+if [[ -d "${LOCAL_MODEL_ROOT}" ]]; then
+  export GAZEBO_MODEL_PATH="${MODEL_ROOT}:${LOCAL_MODEL_ROOT}${GAZEBO_MODEL_PATH:+:${GAZEBO_MODEL_PATH}}"
+else
+  export GAZEBO_MODEL_PATH="${MODEL_ROOT}${GAZEBO_MODEL_PATH:+:${GAZEBO_MODEL_PATH}}"
+fi
 
 gz model -m "${MODEL_NAME}" -w "${WORLD_NAME}" -d >/dev/null 2>&1 || true
 spawn_output="$(
