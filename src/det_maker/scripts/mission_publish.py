@@ -30,10 +30,11 @@ class MissionPublisher:
 
         self.takeoff_height_m = 3.0
         self.waypoints_local_enu: List[Tuple[float, float, float]] = [
-            (3.0, 3.0, 3.0),
-            (5.0, 4.0, 3.0),
-            (-1.0, 4.0, 3.0),
-            (-6.0, -6.0, 3.0),
+            (1.0, 0.0, 3.0),
+            (8.0, 0.0, 3.0),
+            (8.0, 8.0, 3.0),
+            (-8.0, 8.0, 3.0),
+            (-8.0, -8.0, 3.0),
         ]
         # Mission tuning knobs (edit these directly when needed).
         self.mission_speed_mps = 1.0
