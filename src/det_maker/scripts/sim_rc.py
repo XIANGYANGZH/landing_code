@@ -47,6 +47,21 @@ def normalize_mode_name(mode_text: str) -> str:
     return aliases.get(text, "")
 
 
+def normalize_ns(ns_text: str) -> str:
+    text = str(ns_text).strip()
+    if not text:
+        return "mavros"
+    if text.startswith("/"):
+        text = text[1:]
+    return text.rstrip("/")
+
+
+def join_ns(ns_prefix: str, suffix: str) -> str:
+    if not ns_prefix:
+        return suffix.lstrip("/")
+    return f"{ns_prefix}/{suffix.lstrip('/')}"
+
+
 def main() -> None:
     rospy.init_node("sim_rc", anonymous=False)
 
@@ -54,6 +69,7 @@ def main() -> None:
     use_manual_control = bool(rospy.get_param("~use_manual_control", True))
     use_rc_override = bool(rospy.get_param("~use_rc_override", True))
     enable_keyboard_mode_switch = bool(rospy.get_param("~enable_keyboard_mode_switch", True))
+    mavros_ns = normalize_ns(rospy.get_param("~mavros_ns", "mavros"))
 
     # MAVLink MANUAL_CONTROL neutral values:
     # x/y/r in [-1000, 1000], z in [0, 1000].
@@ -71,10 +87,14 @@ def main() -> None:
         rc_channels = default_channels
     rc_channels = [clamp_pwm(v) for v in rc_channels]
 
-    pub_manual = rospy.Publisher("/mavros/manual_control/send", ManualControl, queue_size=20)
-    pub_override = rospy.Publisher("/mavros/rc/override", OverrideRCIn, queue_size=20)
-    rospy.wait_for_service("/mavros/set_mode")
-    set_mode_client = rospy.ServiceProxy("/mavros/set_mode", SetMode)
+    manual_topic = join_ns(mavros_ns, "manual_control/send")
+    override_topic = join_ns(mavros_ns, "rc/override")
+    set_mode_service = join_ns(mavros_ns, "set_mode")
+
+    pub_manual = rospy.Publisher(manual_topic, ManualControl, queue_size=20)
+    pub_override = rospy.Publisher(override_topic, OverrideRCIn, queue_size=20)
+    rospy.wait_for_service(set_mode_service)
+    set_mode_client = rospy.ServiceProxy(set_mode_service, SetMode)
 
     def request_mode(custom_mode: str) -> None:
         try:

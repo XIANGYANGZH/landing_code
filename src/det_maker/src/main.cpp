@@ -139,6 +139,7 @@ ros::Time g_velocity_received_time;
 
 std::atomic<bool> g_publishing_enabled{true};
 std::atomic<bool> g_running{true};
+std::atomic<bool> g_show_tracking_window{true};
 
 std::mutex g_target_mutex;
 det_maker::TargetInfo g_latest_target_info;
@@ -555,6 +556,9 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<int>("parameters/width", width, 640);
     nh.param<int>("parameters/height", height, 480);
     nh.param<int>("parameters/fps", fps, 30);
+    bool show_tracking_window = g_show_tracking_window.load();
+    nh.param<bool>("parameters/show_tracking_window", show_tracking_window, show_tracking_window);
+    g_show_tracking_window = show_tracking_window;
 
     if (nh.hasParam("parameters/detector_family")) {
         nh.param<std::string>("parameters/detector_family", detector_family, "apriltag_36h11");
@@ -752,7 +756,7 @@ bool loadParameters(ros::NodeHandle& nh,
                   g_autonomy_params.mission_handoff_waypoint_margin,
                   1);
     nh.param<std::string>("parameters/gps_topic", g_autonomy_params.gps_topic, "mavros/global_position/global");
-    nh.param<std::string>("parameters/lidar_topic", g_autonomy_params.lidar_topic, "/mavros/distance_sensor/hrlv_ez4_pub");
+    nh.param<std::string>("parameters/lidar_topic", g_autonomy_params.lidar_topic, "mavros/distance_sensor/hrlv_ez4_pub");
     nh.param<std::string>("parameters/rc_topic", g_autonomy_params.rc_topic, "mavros/rc/in");
     nh.param<std::string>("parameters/velocity_topic",
                           g_autonomy_params.velocity_topic,
@@ -825,6 +829,7 @@ bool loadParameters(ros::NodeHandle& nh,
     ROS_INFO("Parameters loaded successfully");
     ROS_INFO("Camera config: source=%s type=%s resolution=%dx%d fps=%d",
              camera_source.c_str(), type_str.c_str(), width, height, fps);
+    ROS_INFO("Tracking window: %s", g_show_tracking_window.load() ? "enabled" : "disabled");
     if (camera_type == CameraType::USB && device_id >= 0) {
         ROS_INFO("USB device ID: %d (/dev/video%d)", device_id, device_id);
     } else if (camera_type == CameraType::ROS_TOPIC) {
@@ -1301,7 +1306,7 @@ int run(int argc, char** argv) {
     ros::Subscriber pose_sub = nh.subscribe("mavros/local_position/pose", 10, poseCallback);
     ros::Subscriber state_sub = nh.subscribe("mavros/state", 10, stateCallback);
     ros::Subscriber rc_sub = nh.subscribe(g_autonomy_params.rc_topic, 10, rcCallback);
-    ros::Subscriber ext_state_sub = nh.subscribe("/mavros/extended_state", 10, extendedStateCallback);
+    ros::Subscriber ext_state_sub = nh.subscribe("mavros/extended_state", 10, extendedStateCallback);
     ros::Subscriber velocity_sub = nh.subscribe(g_autonomy_params.velocity_topic, 10, velocityCallback);
     ros::Subscriber gps_sub = nh.subscribe(g_autonomy_params.gps_topic, 10, gpsCallback);
     ros::Subscriber home_position_sub = nh.subscribe(g_autonomy_params.home_position_topic, 10, homePositionCallback);
@@ -1343,6 +1348,7 @@ int run(int argc, char** argv) {
     }
 
     std::thread pub_thread;
+    const bool show_tracking_window = g_show_tracking_window.load();
     try {
         BYTETracker tracker(fps, 90);
         pub_thread = std::thread(publishThread, publish_rate, std::ref(set_mode_client));
@@ -1352,12 +1358,14 @@ int run(int argc, char** argv) {
         long long total_time_ms = 0;
         const float publish_fps = static_cast<float>(publish_rate);
 
-        cv::namedWindow("ArUco Track", cv::WINDOW_NORMAL);
-        cv::resizeWindow("ArUco Track", width, height);
-        cv::setWindowProperty("ArUco Track", cv::WND_PROP_ASPECT_RATIO, cv::WINDOW_KEEPRATIO);
-        cv::setMouseCallback("ArUco Track",
-                             det_maker::LandingVisionPipeline::MouseCallbackBridge,
-                             &g_vision_pipeline);
+        if (show_tracking_window) {
+            cv::namedWindow("ArUco Track", cv::WINDOW_NORMAL);
+            cv::resizeWindow("ArUco Track", width, height);
+            cv::setWindowProperty("ArUco Track", cv::WND_PROP_ASPECT_RATIO, cv::WINDOW_KEEPRATIO);
+            cv::setMouseCallback("ArUco Track",
+                                 det_maker::LandingVisionPipeline::MouseCallbackBridge,
+                                 &g_vision_pipeline);
+        }
 
         ROS_INFO("Keyboard control:\n ESC - Exit\n R - One-key return (%s -> visual landing)\n L - Direct visual precision landing\n P - Enable/disable command publishing\n M - Toggle mouse mode\n C - Clear target",
                  g_autonomy_params.return_flight_mode.c_str());
@@ -1372,9 +1380,11 @@ int run(int argc, char** argv) {
                 ROS_INFO("Actual image size: %dx%d", width, height);
                 g_vision_pipeline.BuildCameraModel(width, height);
             }
-            cv::resizeWindow("ArUco Track", width, height);
-            cv::imshow("ArUco Track", image);
-            cv::waitKey(30);
+            if (show_tracking_window) {
+                cv::resizeWindow("ArUco Track", width, height);
+                cv::imshow("ArUco Track", image);
+                cv::waitKey(30);
+            }
         }
 
         while (ros::ok()) {
@@ -1390,7 +1400,9 @@ int run(int argc, char** argv) {
                 width = image.cols;
                 height = image.rows;
                 ROS_INFO("Image size changed: %dx%d", width, height);
-                cv::resizeWindow("ArUco Track", width, height);
+                if (show_tracking_window) {
+                    cv::resizeWindow("ArUco Track", width, height);
+                }
                 g_vision_pipeline.BuildCameraModel(width, height);
             }
 
@@ -1426,21 +1438,23 @@ int run(int argc, char** argv) {
                 g_latest_target_info = info;
             }
 
-            cv::Mat display = image.clone();
-            ArucoDetector::drawDetections(display, aruco_detections, info.valid ? info.marker_id : -1);
-            display = g_vision_pipeline.DrawUI(display,
-                                               info,
-                                               frame_count,
-                                               current_fps,
-                                               publish_fps,
-                                               BuildVisionUiState());
+            if (show_tracking_window) {
+                cv::Mat display = image.clone();
+                ArucoDetector::drawDetections(display, aruco_detections, info.valid ? info.marker_id : -1);
+                display = g_vision_pipeline.DrawUI(display,
+                                                   info,
+                                                   frame_count,
+                                                   current_fps,
+                                                   publish_fps,
+                                                   BuildVisionUiState());
 
-            if (!display.empty()) {
-                cv::imshow("ArUco Track", display);
-            }
+                if (!display.empty()) {
+                    cv::imshow("ArUco Track", display);
+                }
 
-            if (!processKeyInput(cv::waitKey(1), g_vision_pipeline)) {
-                break;
+                if (!processKeyInput(cv::waitKey(1), g_vision_pipeline)) {
+                    break;
+                }
             }
         }
 
@@ -1458,7 +1472,9 @@ int run(int argc, char** argv) {
             pub_thread.join();
         }
         ROS_ERROR_STREAM("Runtime exception: " << e.what());
-        cv::destroyAllWindows();
+        if (show_tracking_window) {
+            cv::destroyAllWindows();
+        }
         return -1;
     } catch (...) {
         g_running = false;
@@ -1466,11 +1482,15 @@ int run(int argc, char** argv) {
             pub_thread.join();
         }
         ROS_ERROR("Unknown runtime exception");
-        cv::destroyAllWindows();
+        if (g_show_tracking_window.load()) {
+            cv::destroyAllWindows();
+        }
         return -1;
     }
 
-    cv::destroyAllWindows();
+    if (g_show_tracking_window.load()) {
+        cv::destroyAllWindows();
+    }
     return 0;
 }
 

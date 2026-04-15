@@ -154,7 +154,7 @@ struct AutonomyParameters {
     bool require_mission_waypoint_context_for_handoff = true;
     int mission_handoff_waypoint_margin = 1;
     std::string gps_topic = "mavros/global_position/global";
-    std::string lidar_topic = "/mavros/distance_sensor/hrlv_ez4_pub";
+    std::string lidar_topic = "mavros/distance_sensor/hrlv_ez4_pub";
     std::string rc_topic = "mavros/rc/in";
     std::string velocity_topic = "mavros/local_position/velocity_local";
     std::string home_position_topic = "mavros/home_position/home";

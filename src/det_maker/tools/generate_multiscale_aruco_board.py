@@ -18,7 +18,11 @@ def mm_to_px(mm_value, dpi):
     return int(round(mm_value / 25.4 * dpi))
 
 
-def build_layout(layout_name):
+def build_layout(layout_name, marker_id=None, marker_size_mm=90.0):
+    if marker_id is not None:
+        return [
+            {"id": int(marker_id), "size_mm": float(marker_size_mm), "center_x_mm": 0.0, "center_y_mm": 0.0},
+        ]
     if layout_name != "landing_zxy":
         raise ValueError(f"Unsupported layout: {layout_name}")
     return [
@@ -50,6 +54,10 @@ def main():
                         help="Marker layout preset")
     parser.add_argument("--board-width-mm", type=float, default=100.0, help="Board width in millimeters")
     parser.add_argument("--board-height-mm", type=float, default=100.0, help="Board height in millimeters")
+    parser.add_argument("--marker-id", type=int, default=None,
+                        help="Override the layout marker id with a single centered marker.")
+    parser.add_argument("--marker-size-mm", type=float, default=90.0,
+                        help="Marker size used with --marker-id.")
     parser.add_argument("--dpi", type=float, default=600.0, help="Raster export DPI")
     args = parser.parse_args()
 
@@ -57,7 +65,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
 
     dictionary = cv2.aruco.getPredefinedDictionary(args.dictionary_id)
-    layout = build_layout(args.layout)
+    layout = build_layout(args.layout, marker_id=args.marker_id, marker_size_mm=args.marker_size_mm)
 
     width_px = mm_to_px(args.board_width_mm, args.dpi)
     height_px = mm_to_px(args.board_height_mm, args.dpi)
