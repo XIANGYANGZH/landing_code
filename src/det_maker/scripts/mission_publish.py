@@ -37,7 +37,7 @@ class MissionPublisher:
             (-8.0, -8.0, 3.0),
         ]
         # Mission tuning knobs (edit these directly when needed).
-        self.mission_speed_mps = 1.0
+        self.mission_speed_mps = 3.0
         self.waypoint_hold_s = 1.2
         self.waypoint_accept_radius_m = 0.8
 

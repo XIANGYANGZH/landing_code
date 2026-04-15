@@ -960,6 +960,87 @@ bool loadParameters(ros::NodeHandle& nh,
     return true;
 }
 
+void ClearAutonomyRequestsAndUi() {
+    g_return_home_requested = false;
+    g_precision_landing_requested = false;
+    g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::NONE);
+    g_recovery_decision_pending = false;
+    {
+        std::lock_guard<std::mutex> lock(g_recovery_ui_mutex);
+        g_recovery_prompt_text.clear();
+        g_recovery_status_text = "idle";
+    }
+}
+
+void TriggerOneKeyReturnRequest(const std::string& source_tag) {
+    g_publishing_enabled = true;
+    g_return_home_requested = true;
+    g_precision_landing_requested = false;
+    g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::NONE);
+    g_recovery_decision_pending = false;
+    {
+        std::lock_guard<std::mutex> lock(g_recovery_ui_mutex);
+        g_recovery_prompt_text.clear();
+        g_recovery_status_text = "idle";
+    }
+    ResetAutonomyStateMachine();
+    ROS_INFO("Trigger one-key return from %s: PX4 %s + visual dock landing",
+             source_tag.c_str(),
+             g_autonomy_params.return_flight_mode.c_str());
+}
+
+void TriggerDirectPrecisionLandingRequest(const std::string& source_tag) {
+    g_publishing_enabled = true;
+    g_precision_landing_requested = true;
+    g_return_home_requested = false;
+    g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::NONE);
+    g_recovery_decision_pending = false;
+    {
+        std::lock_guard<std::mutex> lock(g_recovery_ui_mutex);
+        g_recovery_prompt_text.clear();
+        g_recovery_status_text = "idle";
+    }
+    ResetAutonomyStateMachine();
+    ROS_INFO("Trigger direct visual precision landing from %s", source_tag.c_str());
+}
+
+std::string NormalizeCommandText(std::string text) {
+    text.erase(text.begin(),
+               std::find_if(text.begin(), text.end(), [](unsigned char ch) { return !std::isspace(ch); }));
+    text.erase(std::find_if(text.rbegin(),
+                            text.rend(),
+                            [](unsigned char ch) { return !std::isspace(ch); }).base(),
+               text.end());
+    std::transform(text.begin(),
+                   text.end(),
+                   text.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return text;
+}
+
+void autonomyCommandCallback(const std_msgs::String::ConstPtr& msg) {
+    const std::string command = NormalizeCommandText(msg->data);
+    if (command == "r" || command == "return" || command == "return_home" || command == "rtl") {
+        TriggerOneKeyReturnRequest("topic:/det_maker/command");
+        return;
+    }
+    if (command == "l" || command == "land" || command == "precision_land") {
+        TriggerDirectPrecisionLandingRequest("topic:/det_maker/command");
+        return;
+    }
+    if ((command == "1" || command == "hover") && g_recovery_decision_pending.load()) {
+        g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::HOVER_IN_PLACE);
+        ROS_INFO("Recovery decision from topic:/det_maker/command -> hover in place");
+        return;
+    }
+    if ((command == "2" || command == "climb") && g_recovery_decision_pending.load()) {
+        g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::CLIMB_AND_HOVER);
+        ROS_INFO("Recovery decision from topic:/det_maker/command -> climb to safe hover");
+        return;
+    }
+    ROS_WARN_THROTTLE(1.0, "Unsupported autonomy command on /det_maker/command: '%s'", command.c_str());
+}
+
 bool processKeyInput(int key, det_maker::LandingVisionPipeline& vision_pipeline) {
     if (key == 27) {
         return false;
@@ -978,43 +1059,15 @@ bool processKeyInput(int key, det_maker::LandingVisionPipeline& vision_pipeline)
         std::cout << (new_state ? "Enable" : "Disable")
                   << " publish target ROS information" << std::endl;
         if (!new_state) {
-            g_return_home_requested = false;
-            g_precision_landing_requested = false;
-            g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::NONE);
-            g_recovery_decision_pending = false;
-            {
-                std::lock_guard<std::mutex> lock(g_recovery_ui_mutex);
-                g_recovery_prompt_text.clear();
-                g_recovery_status_text = "idle";
-            }
+            ClearAutonomyRequestsAndUi();
             ResetAutonomyStateMachine();
         }
     } else if (key == 'r' || key == 'R') {
-        g_publishing_enabled = true;
-        g_return_home_requested = true;
-        g_precision_landing_requested = false;
-        g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::NONE);
-        g_recovery_decision_pending = false;
-        {
-            std::lock_guard<std::mutex> lock(g_recovery_ui_mutex);
-            g_recovery_prompt_text.clear();
-            g_recovery_status_text = "idle";
-        }
-        ResetAutonomyStateMachine();
+        TriggerOneKeyReturnRequest("keyboard");
         std::cout << "Start one-key return: PX4 " << g_autonomy_params.return_flight_mode
                   << " + visual dock landing" << std::endl;
     } else if (key == 'l' || key == 'L') {
-        g_publishing_enabled = true;
-        g_precision_landing_requested = true;
-        g_return_home_requested = false;
-        g_recovery_operator_decision = static_cast<int>(det_maker::RecoveryOperatorDecision::NONE);
-        g_recovery_decision_pending = false;
-        {
-            std::lock_guard<std::mutex> lock(g_recovery_ui_mutex);
-            g_recovery_prompt_text.clear();
-            g_recovery_status_text = "idle";
-        }
-        ResetAutonomyStateMachine();
+        TriggerDirectPrecisionLandingRequest("keyboard");
         std::cout << "Start direct visual precision landing from current position" << std::endl;
     } else if ((key == '1' || key == '2') && g_recovery_decision_pending.load()) {
         const det_maker::RecoveryOperatorDecision decision =
@@ -1255,6 +1308,7 @@ int run(int argc, char** argv) {
     ros::Subscriber mission_waypoints_sub =
         nh.subscribe(g_autonomy_params.mission_waypoints_topic, 10, missionWaypointsCallback);
     ros::Subscriber lidar_sub = nh.subscribe(g_autonomy_params.lidar_topic, 10, lidarCallback);
+    ros::Subscriber autonomy_command_sub = nh.subscribe("det_maker/command", 10, autonomyCommandCallback);
     g_position_pub = nh.advertise<geometry_msgs::PoseStamped>("mavros/setpoint_position/local", 10);
     g_velocity_pub = nh.advertise<mavros_msgs::PositionTarget>("mavros/setpoint_raw/local", 10);
     g_debug_flight_pub = nh.advertise<std_msgs::String>("det_maker/debug/flight", 5, true);
