@@ -1,0 +1,12 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Editor / swap
+*.swp
+*~
+
+# Test and simulation generated artifacts
+test/results/
+*.log
+*.tmp
