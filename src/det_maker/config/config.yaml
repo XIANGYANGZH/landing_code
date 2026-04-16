@@ -29,7 +29,7 @@
   mode_request_retry_interval_s: 0.5
   mission_handoff_hold_time_s: 1.0
   mission_final_waypoint_max_distance_to_dock_m: 5.0
-  return_flight_mode: "AUTO.MISSION"
+  return_flight_mode: "AUTO.RTL"
   # Single-marker AprilTag landing target configuration.
   # The landing target center coincides with the marker center.
   marker_layout:
@@ -71,7 +71,7 @@
   mission_handoff_radius_m: 3.0
   search_height_m: 2.0
   xy_align_descent_threshold_m: 0.35
-  xy_align_land_threshold_m: 0.08
+  xy_align_land_threshold_m: 0.05
   land_commit_height_m: 0.2
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
@@ -101,14 +101,14 @@
   search_pattern_reclimb_step_m: 1.5
   search_pattern_reclimb_repeats_max: 3
   search_pattern_height_reached_tolerance_m: 0.20
-  yaw_control_enabled: false
+  yaw_control_enabled: true
   marker_yaw_offset_deg: 0.0
   yaw_control_gain: 0.7
   max_yaw_step_deg: 6.0
   yaw_control_engage_xy_threshold_m: 0.20
   yaw_control_stable_delta_deg: 5.0
   yaw_control_stable_hold_time_s: 0.6
-  yaw_align_land_threshold_deg: 15.0
+  yaw_align_land_threshold_deg: 5.0
   land_commit_max_horizontal_speed_mps: 0.08
   land_commit_max_vertical_speed_mps: 0.08
   land_commit_max_yaw_rate_deg_s: 10.0

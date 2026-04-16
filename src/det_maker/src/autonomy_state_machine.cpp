@@ -1487,14 +1487,14 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     current_height <= params_.land_commit_height_m &&
                     stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
                     horizontal_error <= params_.xy_align_land_threshold_m;
-                    // yaw_aligned &&
-                    // velocity_stable;
+                    yaw_aligned &&
+                    velocity_stable;
                 const bool land_commit_geometry_ready =
                     height_available &&
                     current_height <= params_.land_commit_height_m &&
                     stable_marker_frames_ >= params_.land_commit_stable_detection_frames;
-                    // horizontal_error <= params_.xy_align_land_threshold_m &&
-                    // yaw_aligned;
+                    horizontal_error <= params_.xy_align_land_threshold_m &&
+                    yaw_aligned;
                 if (land_commit_window_ok) {
                     if (land_commit_conditions_since_.isZero()) {
                         land_commit_conditions_since_ = ros::Time::now();

@@ -6,7 +6,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PX4_DIR="${PX4_DIR:-/home/zxy/my_project/PX4-Autopilot}"
 BUILD_DIR="${PX4_BUILD_DIR:-${PX4_DIR}/build/px4_sitl_default}"
 MODEL_ROOT="${PROJECT_DIR}/gazebo"
-WORLD_FILE="${PROJECT_DIR}/gazebo/worlds/landing_zxy_board.world"
+WORLD_FILE="${LANDING_WORLD_FILE:-${PROJECT_DIR}/gazebo/worlds/landing_zxy_board.world}"
 TEXTURE_DIR="${MODEL_ROOT}/landing_board_zxy/materials/textures"
 
 mkdir -p "${TEXTURE_DIR}"
