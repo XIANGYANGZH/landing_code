@@ -73,6 +73,7 @@
   xy_align_descent_threshold_m: 0.05
   xy_align_land_threshold_m: 0.03
   land_commit_height_m: 0.2
+  land_commit_height_hold_tolerance_m: 0.01
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
   search_height_d_gain: 0.0
@@ -81,7 +82,7 @@
   descent_height_d_gain: 0.0
   search_descent_rate_mps: 0.25
   aligned_descent_rate_mps: 0.18
-  unaligned_descent_rate_mps: 0.00
+  unaligned_descent_rate_mps: 0.05
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
   xy_velocity_p_gain: 3.0

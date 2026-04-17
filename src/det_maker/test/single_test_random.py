@@ -77,6 +77,12 @@ class SortieResult:
     dy_m: Optional[float]
     dz_m: Optional[float]
     xy_error_m: Optional[float]
+    lc_dx_m: Optional[float]
+    lc_dy_m: Optional[float]
+    lc_dz_m: Optional[float]
+    lc_xy_error_m: Optional[float]
+    yaw_error_deg: Optional[float]
+    lc_yaw_error_deg: Optional[float]
     mission_x_m: Optional[float]
     mission_y_m: Optional[float]
     mission_z_m: Optional[float]
@@ -186,6 +192,10 @@ class TopicMonitor:
 
         self._uav_pose_xyz: Optional[Tuple[float, float, float]] = None
         self._board_pose_xyz: Optional[Tuple[float, float, float]] = None
+        self._land_commit_error: Optional[Tuple[float, float, float, float]] = None
+        self._land_commit_yaw_error_deg: Optional[float] = None
+        self._uav_yaw_rad: Optional[float] = None
+        self._board_yaw_rad: Optional[float] = None
         self._models_update_wall = 0.0
 
         rospy.Subscriber("/mavros/state", State, self._state_cb, queue_size=10)
@@ -209,6 +219,8 @@ class TopicMonitor:
             self._landed_state = ""
             self._decision_pending = False
             self._recovery_status = ""
+            self._land_commit_error = None
+            self._land_commit_yaw_error_deg = None
 
     def _state_cb(self, msg: State) -> None:
         with self._lock:
@@ -256,9 +268,17 @@ class TopicMonitor:
         if m:
             armed_state = m.group(1).strip() == "Y"
         with self._lock:
+            prev_autonomy_state = self._autonomy_state
             self._autonomy_state = autonomy_state
             self._landed_state = landed_state
             self._armed = armed_state
+            if (
+                self._land_commit_error is None
+                and autonomy_state == "LandCommit"
+                and prev_autonomy_state != "LandCommit"
+            ):
+                self._land_commit_error = self._compute_center_error_locked()
+                self._land_commit_yaw_error_deg = self._compute_yaw_error_deg_locked()
             self._flight_update_wall = time.monotonic()
 
     def _control_cb(self, msg: String) -> None:
@@ -278,21 +298,29 @@ class TopicMonitor:
     def _models_cb(self, msg: ModelStates) -> None:
         uav_pose_xyz = None
         board_pose_xyz = None
+        uav_yaw_rad = None
+        board_yaw_rad = None
         try:
             uav_index = msg.name.index(self._uav_model)
             p = msg.pose[uav_index].position
             uav_pose_xyz = (p.x, p.y, p.z)
+            q = msg.pose[uav_index].orientation
+            uav_yaw_rad = self._quat_to_yaw(q.x, q.y, q.z, q.w)
         except ValueError:
             pass
         try:
             board_index = msg.name.index(self._board_model)
             p = msg.pose[board_index].position
             board_pose_xyz = (p.x, p.y, p.z)
+            q = msg.pose[board_index].orientation
+            board_yaw_rad = self._quat_to_yaw(q.x, q.y, q.z, q.w)
         except ValueError:
             pass
         with self._lock:
             self._uav_pose_xyz = uav_pose_xyz
             self._board_pose_xyz = board_pose_xyz
+            self._uav_yaw_rad = uav_yaw_rad
+            self._board_yaw_rad = board_yaw_rad
             self._models_update_wall = time.monotonic()
 
     def nav_reference_ready(self) -> bool:
@@ -366,8 +394,25 @@ class TopicMonitor:
 
     def current_center_error(self) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
         with self._lock:
-            uav_xyz = self._uav_pose_xyz
-            board_xyz = self._board_pose_xyz
+            return self._compute_center_error_locked()
+
+    def land_commit_center_error(self) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+        with self._lock:
+            if self._land_commit_error is None:
+                return None, None, None, None
+            return self._land_commit_error
+
+    def current_yaw_error_deg(self) -> Optional[float]:
+        with self._lock:
+            return self._compute_yaw_error_deg_locked()
+
+    def land_commit_yaw_error_deg(self) -> Optional[float]:
+        with self._lock:
+            return self._land_commit_yaw_error_deg
+
+    def _compute_center_error_locked(self) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+        uav_xyz = self._uav_pose_xyz
+        board_xyz = self._board_pose_xyz
         if uav_xyz is None or board_xyz is None:
             return None, None, None, None
         dx = uav_xyz[0] - board_xyz[0]
@@ -375,6 +420,22 @@ class TopicMonitor:
         dz = uav_xyz[2] - board_xyz[2]
         xy = math.hypot(dx, dy)
         return dx, dy, dz, xy
+
+    def _compute_yaw_error_deg_locked(self) -> Optional[float]:
+        if self._uav_yaw_rad is None or self._board_yaw_rad is None:
+            return None
+        diff = self._wrap_pi(self._uav_yaw_rad - self._board_yaw_rad)
+        return abs(math.degrees(diff))
+
+    @staticmethod
+    def _quat_to_yaw(x: float, y: float, z: float, w: float) -> float:
+        siny_cosp = 2.0 * (w * z + x * y)
+        cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+        return math.atan2(siny_cosp, cosy_cosp)
+
+    @staticmethod
+    def _wrap_pi(angle_rad: float) -> float:
+        return math.atan2(math.sin(angle_rad), math.cos(angle_rad))
 
 
 class RandomMissionCommander:
@@ -792,6 +853,7 @@ class SingleRandomStabilityTester:
         with open(self.base_config, "r", encoding="utf-8") as f:
             config = yaml.safe_load(f)
         params = config.setdefault("parameters", {})
+        params["show_debug_window"] = not bool(self.args.headless)
         params["return_flight_mode"] = "AUTO.MISSION"
         params["dock_lat"] = float(plan.dock_lat)
         params["dock_lon"] = float(plan.dock_lon)
@@ -1069,16 +1131,26 @@ class SingleRandomStabilityTester:
                 if self._monitor.landing_failed_prompt():
                     elapsed = time.monotonic() - start
                     reason = self._monitor.recovery_status() or "decision_pending"
+                    dx, dy, dz, xy = self._monitor.current_center_error()
+                    lc_dx, lc_dy, lc_dz, lc_xy = self._monitor.land_commit_center_error()
+                    yaw_err = self._monitor.current_yaw_error_deg()
+                    lc_yaw_err = self._monitor.land_commit_yaw_error_deg()
                     return SortieResult(
                         sortie_index=sortie_index,
                         success=False,
                         result="FAILED",
                         reason=reason,
                         elapsed_s=elapsed,
-                        dx_m=None,
-                        dy_m=None,
-                        dz_m=None,
-                        xy_error_m=None,
+                        dx_m=dx,
+                        dy_m=dy,
+                        dz_m=dz,
+                        xy_error_m=xy,
+                        lc_dx_m=lc_dx,
+                        lc_dy_m=lc_dy,
+                        lc_dz_m=lc_dz,
+                        lc_xy_error_m=lc_xy,
+                        yaw_error_deg=yaw_err,
+                        lc_yaw_error_deg=lc_yaw_err,
                         mission_x_m=plan.mission_x_m,
                         mission_y_m=plan.mission_y_m,
                         mission_z_m=plan.mission_z_m,
@@ -1092,6 +1164,9 @@ class SingleRandomStabilityTester:
                 if self._monitor.landing_success():
                     elapsed = time.monotonic() - start
                     dx, dy, dz, xy = self._monitor.current_center_error()
+                    lc_dx, lc_dy, lc_dz, lc_xy = self._monitor.land_commit_center_error()
+                    yaw_err = self._monitor.current_yaw_error_deg()
+                    lc_yaw_err = self._monitor.land_commit_yaw_error_deg()
                     return SortieResult(
                         sortie_index=sortie_index,
                         success=True,
@@ -1102,6 +1177,12 @@ class SingleRandomStabilityTester:
                         dy_m=dy,
                         dz_m=dz,
                         xy_error_m=xy,
+                        lc_dx_m=lc_dx,
+                        lc_dy_m=lc_dy,
+                        lc_dz_m=lc_dz,
+                        lc_xy_error_m=lc_xy,
+                        yaw_error_deg=yaw_err,
+                        lc_yaw_error_deg=lc_yaw_err,
                         mission_x_m=plan.mission_x_m,
                         mission_y_m=plan.mission_y_m,
                         mission_z_m=plan.mission_z_m,
@@ -1114,16 +1195,26 @@ class SingleRandomStabilityTester:
                     )
                 elapsed = time.monotonic() - start
                 if elapsed > self.args.landing_timeout_s:
+                    dx, dy, dz, xy = self._monitor.current_center_error()
+                    lc_dx, lc_dy, lc_dz, lc_xy = self._monitor.land_commit_center_error()
+                    yaw_err = self._monitor.current_yaw_error_deg()
+                    lc_yaw_err = self._monitor.land_commit_yaw_error_deg()
                     return SortieResult(
                         sortie_index=sortie_index,
                         success=False,
                         result="TIMEOUT",
                         reason="landing_timeout",
                         elapsed_s=elapsed,
-                        dx_m=None,
-                        dy_m=None,
-                        dz_m=None,
-                        xy_error_m=None,
+                        dx_m=dx,
+                        dy_m=dy,
+                        dz_m=dz,
+                        xy_error_m=xy,
+                        lc_dx_m=lc_dx,
+                        lc_dy_m=lc_dy,
+                        lc_dz_m=lc_dz,
+                        lc_xy_error_m=lc_xy,
+                        yaw_error_deg=yaw_err,
+                        lc_yaw_error_deg=lc_yaw_err,
                         mission_x_m=plan.mission_x_m,
                         mission_y_m=plan.mission_y_m,
                         mission_z_m=plan.mission_z_m,
@@ -1161,7 +1252,7 @@ class SingleRandomStabilityTester:
     def print_summary_table(self, results: List[SortieResult]) -> None:
         print("")
         print("Single Random Sortie Summary")
-        print("| Sortie | Result | Reason | Mission XYZ(m) | Dock XYZ(m) | Elapsed(s) | dx(m) | dy(m) | dz(m) | xy_error(m) |")
+        print("| Sortie | Result | Reason | Mission XYZ(m) | Dock XYZ(m) | Elapsed(s) | err1_xy(m) | err2_xy_landcommit(m) | err1_yaw(deg) | err2_yaw_landcommit(deg) |")
         print("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
         for r in results:
             mission_text = (
@@ -1172,7 +1263,8 @@ class SingleRandomStabilityTester:
             )
             print(
                 f"| {r.sortie_index} | {r.result} | {r.reason} | {mission_text} | {dock_text} | {r.elapsed_s:.1f} | "
-                f"{self._fmt_float(r.dx_m)} | {self._fmt_float(r.dy_m)} | {self._fmt_float(r.dz_m)} | {self._fmt_float(r.xy_error_m)} |"
+                f"{self._fmt_float(r.xy_error_m)} | {self._fmt_float(r.lc_xy_error_m)} | "
+                f"{self._fmt_float(r.yaw_error_deg)} | {self._fmt_float(r.lc_yaw_error_deg)} |"
             )
         success_count = sum(1 for r in results if r.success)
         print("")
@@ -1193,6 +1285,12 @@ class SingleRandomStabilityTester:
                 "dy_m",
                 "dz_m",
                 "xy_error_m",
+                "landcommit_dx_m",
+                "landcommit_dy_m",
+                "landcommit_dz_m",
+                "landcommit_xy_error_m",
+                "yaw_error_deg",
+                "landcommit_yaw_error_deg",
                 "mission_x_m",
                 "mission_y_m",
                 "mission_z_m",
@@ -1214,6 +1312,12 @@ class SingleRandomStabilityTester:
                     "" if r.dy_m is None else f"{r.dy_m:.6f}",
                     "" if r.dz_m is None else f"{r.dz_m:.6f}",
                     "" if r.xy_error_m is None else f"{r.xy_error_m:.6f}",
+                    "" if r.lc_dx_m is None else f"{r.lc_dx_m:.6f}",
+                    "" if r.lc_dy_m is None else f"{r.lc_dy_m:.6f}",
+                    "" if r.lc_dz_m is None else f"{r.lc_dz_m:.6f}",
+                    "" if r.lc_xy_error_m is None else f"{r.lc_xy_error_m:.6f}",
+                    "" if r.yaw_error_deg is None else f"{r.yaw_error_deg:.6f}",
+                    "" if r.lc_yaw_error_deg is None else f"{r.lc_yaw_error_deg:.6f}",
                     "" if r.mission_x_m is None else f"{r.mission_x_m:.6f}",
                     "" if r.mission_y_m is None else f"{r.mission_y_m:.6f}",
                     "" if r.mission_z_m is None else f"{r.mission_z_m:.6f}",
@@ -1249,6 +1353,12 @@ class SingleRandomStabilityTester:
                         dy_m=None,
                         dz_m=None,
                         xy_error_m=None,
+                        lc_dx_m=None,
+                        lc_dy_m=None,
+                        lc_dz_m=None,
+                        lc_xy_error_m=None,
+                        yaw_error_deg=None,
+                        lc_yaw_error_deg=None,
                         mission_x_m=None,
                         mission_y_m=None,
                         mission_z_m=None,

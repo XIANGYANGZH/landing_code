@@ -12,7 +12,7 @@
     <include>
       <uri>model://landing_board_zxy</uri>
       <name>landing_board_zxy</name>
-      <pose>2.0 0.0 0.001 0 0 0</pose>
+      <pose>2.0 0.0 0.002 0 0 0</pose>
     </include>
   </world>
 </sdf>

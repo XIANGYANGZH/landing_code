@@ -3,6 +3,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -274,9 +275,12 @@ std::string BuildVisionDebugText(const det_maker::StateMachineInput& input,
     oss << "vision_height_m: "
         << FormatDoubleOrNa(vision_height_valid, vision_height_valid ? std::max(0.0, -input.target.relative_body.z) : 0.0, 3)
         << "  reproj_px: " << FormatDoubleOrNa(input.target.pose_valid, input.target.reprojection_error, 2) << "\n";
-    const bool yaw_valid = input.target.local_yaw_valid;
-    const double yaw_error_rad = input.target.yaw_error_rad;
-    oss << "yaw_error_rad: " << FormatDoubleOrNa(yaw_valid, yaw_error_rad, 3)
+    const bool yaw_local_valid = input.target.local_yaw_valid;
+    const bool yaw_body_valid = input.target.body_yaw_valid;
+    const double yaw_error_local_rad = input.target.yaw_error_rad;
+    const double yaw_error_body_rad = input.target.yaw_error_body_rad;
+    oss << "yaw_err_local_rad: " << FormatDoubleOrNa(yaw_local_valid, yaw_error_local_rad, 3)
+        << "  yaw_err_body_rad: " << FormatDoubleOrNa(yaw_body_valid, yaw_error_body_rad, 3)
         << "  yaw_gate_ready: " << BoolText(output.yaw_gate_ready)
         << "  yaw_gate_hold_s: " << FormatDoubleOrNa(true, output.yaw_gate_hold_s, 2) << "\n";
     oss << "marker_lost_timeout_s: " << FormatDoubleOrNa(true, g_autonomy_params.marker_lost_timeout_s)
@@ -711,6 +715,9 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<double>("parameters/land_commit_hold_time_s",
                      g_autonomy_params.land_commit_hold_time_s,
                      0.5);
+    nh.param<double>("parameters/land_commit_height_hold_tolerance_m",
+                     g_autonomy_params.land_commit_height_hold_tolerance_m,
+                     0.01);
     nh.param<double>("parameters/max_target_age_s", g_autonomy_params.max_target_age_s, 0.25);
     nh.param<double>("parameters/marker_lost_timeout_s", g_autonomy_params.marker_lost_timeout_s, 0.8);
     int legacy_stable_detection_frames = g_autonomy_params.stable_detection_frames;
@@ -913,11 +920,13 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.yaw_control_stable_delta_deg,
              g_autonomy_params.yaw_control_stable_hold_time_s,
              g_autonomy_params.yaw_align_land_threshold_deg);
-    ROS_INFO("Land commit gate: vxy<=%.2fm/s vz<=%.2fm/s yaw_rate<=%.1fdeg/s hold>=%.2fs velocity_topic=%s",
+    ROS_INFO("Land commit gate: vxy<=%.2fm/s vz<=%.2fm/s yaw_rate<=%.1fdeg/s hold>=%.2fs height=%.2fm hold_tol=%.3fm velocity_topic=%s",
              g_autonomy_params.land_commit_max_horizontal_speed_mps,
              g_autonomy_params.land_commit_max_vertical_speed_mps,
              g_autonomy_params.land_commit_max_yaw_rate_deg_s,
              g_autonomy_params.land_commit_hold_time_s,
+             g_autonomy_params.land_commit_height_m,
+             g_autonomy_params.land_commit_height_hold_tolerance_m,
              g_autonomy_params.velocity_topic.c_str());
     ROS_INFO("Target freshness: max age=%.3fs lost timeout=%.3fs",
              g_autonomy_params.max_target_age_s,
@@ -1263,6 +1272,15 @@ int run(int argc, char** argv) {
     g_publishing_enabled = true;
 
     ros::NodeHandle nh;
+    bool show_debug_window = true;
+    nh.param<bool>("parameters/show_debug_window", show_debug_window, true);
+    const char* headless_env = std::getenv("HEADLESS");
+    if (headless_env != nullptr) {
+        const std::string headless_value(headless_env);
+        if (headless_value == "1" || headless_value == "true" || headless_value == "TRUE") {
+            show_debug_window = false;
+        }
+    }
 
     std::string camera_source;
     int width = 0;
@@ -1352,15 +1370,19 @@ int run(int argc, char** argv) {
         long long total_time_ms = 0;
         const float publish_fps = static_cast<float>(publish_rate);
 
-        cv::namedWindow("ArUco Track", cv::WINDOW_NORMAL);
-        cv::resizeWindow("ArUco Track", width, height);
-        cv::setWindowProperty("ArUco Track", cv::WND_PROP_ASPECT_RATIO, cv::WINDOW_KEEPRATIO);
-        cv::setMouseCallback("ArUco Track",
-                             det_maker::LandingVisionPipeline::MouseCallbackBridge,
-                             &g_vision_pipeline);
+        if (show_debug_window) {
+            cv::namedWindow("ArUco Track", cv::WINDOW_NORMAL);
+            cv::resizeWindow("ArUco Track", width, height);
+            cv::setWindowProperty("ArUco Track", cv::WND_PROP_ASPECT_RATIO, cv::WINDOW_KEEPRATIO);
+            cv::setMouseCallback("ArUco Track",
+                                 det_maker::LandingVisionPipeline::MouseCallbackBridge,
+                                 &g_vision_pipeline);
 
-        ROS_INFO("Keyboard control:\n ESC - Exit\n R - One-key return (%s -> visual landing)\n L - Direct visual precision landing\n P - Enable/disable command publishing\n M - Toggle mouse mode\n C - Clear target",
-                 g_autonomy_params.return_flight_mode.c_str());
+            ROS_INFO("Keyboard control:\n ESC - Exit\n R - One-key return (%s -> visual landing)\n L - Direct visual precision landing\n P - Enable/disable command publishing\n M - Toggle mouse mode\n C - Clear target",
+                     g_autonomy_params.return_flight_mode.c_str());
+        } else {
+            ROS_INFO("Headless mode active: ArUco debug window disabled.");
+        }
 
         if (!camera->read(image)) {
             ROS_WARN("Failed to read the first frame");
@@ -1372,9 +1394,11 @@ int run(int argc, char** argv) {
                 ROS_INFO("Actual image size: %dx%d", width, height);
                 g_vision_pipeline.BuildCameraModel(width, height);
             }
-            cv::resizeWindow("ArUco Track", width, height);
-            cv::imshow("ArUco Track", image);
-            cv::waitKey(30);
+            if (show_debug_window) {
+                cv::resizeWindow("ArUco Track", width, height);
+                cv::imshow("ArUco Track", image);
+                cv::waitKey(30);
+            }
         }
 
         while (ros::ok()) {
@@ -1390,7 +1414,9 @@ int run(int argc, char** argv) {
                 width = image.cols;
                 height = image.rows;
                 ROS_INFO("Image size changed: %dx%d", width, height);
-                cv::resizeWindow("ArUco Track", width, height);
+                if (show_debug_window) {
+                    cv::resizeWindow("ArUco Track", width, height);
+                }
                 g_vision_pipeline.BuildCameraModel(width, height);
             }
 
@@ -1435,12 +1461,14 @@ int run(int argc, char** argv) {
                                                publish_fps,
                                                BuildVisionUiState());
 
-            if (!display.empty()) {
+            if (show_debug_window && !display.empty()) {
                 cv::imshow("ArUco Track", display);
             }
 
-            if (!processKeyInput(cv::waitKey(1), g_vision_pipeline)) {
-                break;
+            if (show_debug_window) {
+                if (!processKeyInput(cv::waitKey(1), g_vision_pipeline)) {
+                    break;
+                }
             }
         }
 

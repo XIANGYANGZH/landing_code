@@ -645,6 +645,10 @@ void LandingVisionPipeline::ResetFilterState() {
     filtered_relative_body_.z = 0.0;
     filtered_marker_yaw_local_rad_ = 0.0;
     filtered_marker_yaw_body_rad_ = 0.0;
+    pnp_guess_valid_ = false;
+    pnp_guess_marker_id_ = -1;
+    pnp_guess_rvec_ = cv::Vec3d(0.0, 0.0, 0.0);
+    pnp_guess_tvec_ = cv::Vec3d(0.0, 0.0, 0.0);
     last_filter_update_time_ = ros::Time(0);
 }
 
@@ -684,16 +688,37 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
         cv::Point3f(-half_size, -half_size, 0.0f)
     };
 
+    const ros::Time now = ros::Time::now();
     cv::Vec3d rvec;
     cv::Vec3d tvec;
-    bool ok = cv::solvePnP(object_points,
-                           detection.corners,
-                           camera_matrix_,
-                           dist_coeffs_,
-                           rvec,
-                           tvec,
-                           false,
-                           cv::SOLVEPNP_IPPE_SQUARE);
+    bool ok = false;
+
+    const bool guess_marker_match = pnp_guess_valid_ && pnp_guess_marker_id_ == detection.id;
+    const bool guess_fresh = !last_filter_update_time_.isZero() &&
+                             (now - last_filter_update_time_).toSec() <=
+                                 std::max(0.3, std::max(0.0, params_.filter_reset_timeout_s));
+    if (guess_marker_match && guess_fresh) {
+        rvec = pnp_guess_rvec_;
+        tvec = pnp_guess_tvec_;
+        ok = cv::solvePnP(object_points,
+                          detection.corners,
+                          camera_matrix_,
+                          dist_coeffs_,
+                          rvec,
+                          tvec,
+                          true,
+                          cv::SOLVEPNP_ITERATIVE);
+    }
+    if (!ok) {
+        ok = cv::solvePnP(object_points,
+                          detection.corners,
+                          camera_matrix_,
+                          dist_coeffs_,
+                          rvec,
+                          tvec,
+                          false,
+                          cv::SOLVEPNP_IPPE_SQUARE);
+    }
     if (!ok) {
         ok = cv::solvePnP(object_points,
                           detection.corners,
@@ -754,8 +779,11 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
         info.yaw_valid = false;
         return false;
     }
+    pnp_guess_valid_ = true;
+    pnp_guess_marker_id_ = detection.id;
+    pnp_guess_rvec_ = rvec;
+    pnp_guess_tvec_ = tvec;
 
-    const ros::Time now = ros::Time::now();
     const bool filter_timed_out =
         filter_initialized_ &&
         params_.filter_reset_timeout_s > 0.0 &&

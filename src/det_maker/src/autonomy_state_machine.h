@@ -136,6 +136,9 @@ struct AutonomyParameters {
     double land_commit_max_vertical_speed_mps = 0.10;
     double land_commit_max_yaw_rate_deg_s = 10.0;
     double land_commit_hold_time_s = 0.5;
+    // Height hysteresis used after LAND_COMMIT hold timer starts.
+    // Entry still requires height <= land_commit_height_m.
+    double land_commit_height_hold_tolerance_m = 0.01;
     double max_target_age_s = 0.25;
     double marker_lost_timeout_s = 0.8;
     // Minimum consecutive valid marker frames required to leave SEARCH_MARKER.
@@ -405,6 +408,7 @@ private:
     bool mission_final_waypoint_ready_for_handoff_ = false;
     bool offboard_entry_inhibited_ = false;
     bool preoffboard_mode_request_pending_ = false;
+    bool landing_transition_pending_ = false;
     bool enforce_search_height_before_detection_ = false;
     bool resumable_return_mode_valid_ = false;
     std::string resumable_return_mode_;

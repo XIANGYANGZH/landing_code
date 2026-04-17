@@ -627,6 +627,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         mission_final_waypoint_ready_for_handoff_ = false;
         offboard_entry_inhibited_ = false;
         preoffboard_mode_request_pending_ = false;
+        landing_transition_pending_ = false;
         resumable_return_mode_valid_ = false;
         resumable_return_mode_.clear();
         descent_recovery_attempts_ = 0;
@@ -765,6 +766,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             yaw_control_active_ = false;
             mission_handoff_since_ = ros::Time(0);
             offboard_prepare_started_ = ros::Time(0);
+            landing_transition_pending_ = false;
             ResetRcOverrideTracking();
         }
         if (state_ == AutonomyState::VISUAL_DESCENT) {
@@ -776,6 +778,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             last_yaw_measurement_time_ = ros::Time(0);
             yaw_control_active_ = false;
             mission_handoff_since_ = ros::Time(0);
+            landing_transition_pending_ = false;
         }
         if (state_ == AutonomyState::PREPARE_OFFBOARD) {
             descent_recovery_attempts_ = 0;
@@ -802,6 +805,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             return_mode_switch_pending_ = false;
             mission_final_waypoint_ready_for_handoff_ = false;
             preoffboard_mode_request_pending_ = false;
+            landing_transition_pending_ = false;
             descent_recovery_attempts_ = 0;
             ResetRcOverrideTracking();
         }
@@ -1252,9 +1256,16 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
 
         case AutonomyState::VISUAL_DESCENT: {
             if (HasFreshState(input) && !IsFlightModeConfirmed(input, "OFFBOARD")) {
+                if (landing_transition_pending_ && IsFlightModeConfirmed(input, "AUTO.LAND")) {
+                    landing_transition_pending_ = false;
+                    output.land_commit_gate_text = "Land gate: auto-land accepted";
+                    state_ = AutonomyState::LAND_COMMIT;
+                    break;
+                }
                 ROS_WARN_THROTTLE(1.0,
                                   "OFFBOARD exited during VISUAL_DESCENT (mode=%s), aborting autonomy",
                                   input.current_state.mode.c_str());
+                landing_transition_pending_ = false;
                 offboard_entry_inhibited_ = true;
                 output.return_home_requested = false;
                 output.precision_landing_requested = false;
@@ -1306,25 +1317,33 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 bool yaw_gate_ready = false;
                 double yaw_gate_hold_s = 0.0;
                 if (params_.yaw_control_enabled &&
-                    target_yaw_valid &&
-                    horizontal_error <= params_.yaw_control_engage_xy_threshold_m) {
+                    target_yaw_valid) {
                     const double stable_delta_rad = DegToRad(params_.yaw_control_stable_delta_deg);
+                    const double jump_reject_delta_rad = DegToRad(45.0);
                     const bool yaw_measurement_continuous =
                         !last_yaw_measurement_time_.isZero() &&
                         (now - last_yaw_measurement_time_).toSec() <=
                             std::max(0.2, 2.0 / std::max(input.publish_rate, 1.0));
-                    const bool yaw_delta_stable =
-                        !yaw_measurement_continuous ||
-                        std::abs(WrapAngleRad(target_yaw_measurement_rad - last_yaw_measurement_rad_)) <=
-                            stable_delta_rad;
-
-                    if (yaw_delta_stable) {
-                        if (yaw_stable_since_.isZero()) {
-                            yaw_stable_since_ = now;
-                        }
-                    } else {
+                    if (!yaw_measurement_continuous) {
+                        // Fresh stream start/restart: re-arm stability timer instead of
+                        // accepting yaw control immediately.
                         yaw_stable_since_ = now;
                         yaw_control_active_ = false;
+                    } else {
+                        const double yaw_delta_abs =
+                            std::abs(WrapAngleRad(target_yaw_measurement_rad - last_yaw_measurement_rad_));
+                        if (yaw_delta_abs > jump_reject_delta_rad) {
+                            // Reject abrupt yaw jumps from vision branch flips/noise.
+                            yaw_stable_since_ = ros::Time(0);
+                            yaw_control_active_ = false;
+                        } else if (yaw_delta_abs <= stable_delta_rad) {
+                            if (yaw_stable_since_.isZero()) {
+                                yaw_stable_since_ = now;
+                            }
+                        } else {
+                            yaw_stable_since_ = now;
+                            yaw_control_active_ = false;
+                        }
                     }
 
                     last_yaw_measurement_rad_ = target_yaw_measurement_rad;
@@ -1479,20 +1498,27 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         vertical_speed <= params_.land_commit_max_vertical_speed_mps &&
                         yaw_rate_abs <= DegToRad(params_.land_commit_max_yaw_rate_deg_s);
                 }
-                // Partially restored LAND_COMMIT gate:
-                // require fresh height + stable visual detection + XY alignment.
-                // Keep yaw / velocity unconstrained for now.
+                // LAND_COMMIT gate:
+                // Entry uses strict height <= land_commit_height_m.
+                // Once hold timing has started, allow a small rebound (height hysteresis)
+                // to avoid timer reset due to contact/estimation jitter.
+                const double land_commit_height_entry_m = std::max(0.0, params_.land_commit_height_m);
+                const double land_commit_height_hold_tolerance_m =
+                    std::max(0.0, params_.land_commit_height_hold_tolerance_m);
+                const bool land_commit_hold_started = !land_commit_conditions_since_.isZero();
+                const double land_commit_height_limit_m = land_commit_height_entry_m +
+                    (land_commit_hold_started ? land_commit_height_hold_tolerance_m : 0.0);
                 const bool land_commit_window_ok =
                     height_available &&
-                    current_height <= params_.land_commit_height_m &&
+                    current_height <= land_commit_height_limit_m &&
                     stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
-                    horizontal_error <= params_.xy_align_land_threshold_m;
+                    horizontal_error <= params_.xy_align_land_threshold_m &&
                     yaw_aligned &&
                     velocity_stable;
                 const bool land_commit_geometry_ready =
                     height_available &&
-                    current_height <= params_.land_commit_height_m &&
-                    stable_marker_frames_ >= params_.land_commit_stable_detection_frames;
+                    current_height <= land_commit_height_limit_m &&
+                    stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
                     horizontal_error <= params_.xy_align_land_threshold_m &&
                     yaw_aligned;
                 if (land_commit_window_ok) {
@@ -1501,6 +1527,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     }
                     const double hold_time = (ros::Time::now() - land_commit_conditions_since_).toSec();
                     if (IsFlightModeConfirmed(input, "AUTO.LAND")) {
+                        landing_transition_pending_ = false;
                         output.land_commit_gate_text = "Land gate: ready";
                         state_ = AutonomyState::LAND_COMMIT;
                     } else if (hold_time >= params_.land_commit_hold_time_s) {
@@ -1522,15 +1549,18 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         params_.land_commit_hold_time_s);
                     if (!IsFlightModeConfirmed(input, "AUTO.LAND") &&
                         hold_time >= params_.land_commit_hold_time_s) {
-                        RequestFlightMode(mode_client, "AUTO.LAND");
+                        const bool mode_request_sent = RequestFlightMode(mode_client, "AUTO.LAND");
+                        if (mode_request_sent) {
+                            landing_transition_pending_ = true;
+                        }
                     }
                 } else {
                     if (!height_available) {
                         output.land_commit_gate_text = "Land gate: blocked waiting lidar";
-                    } else if (current_height > params_.land_commit_height_m) {
+                    } else if (current_height > land_commit_height_limit_m) {
                         std::ostringstream oss;
                         oss << std::fixed << std::setprecision(2)
-                            << "Land gate: waiting height <= " << params_.land_commit_height_m << "m";
+                            << "Land gate: waiting height <= " << land_commit_height_limit_m << "m";
                         output.land_commit_gate_text = oss.str();
                     } else if (stable_marker_frames_ < params_.land_commit_stable_detection_frames) {
                         std::ostringstream oss;
@@ -1542,6 +1572,21 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         oss << std::fixed << std::setprecision(2)
                             << "Land gate: waiting XY align err=" << horizontal_error
                             << "m <= " << params_.xy_align_land_threshold_m << "m";
+                        output.land_commit_gate_text = oss.str();
+                    } else if (!yaw_aligned) {
+                        std::ostringstream oss;
+                        oss << std::fixed << std::setprecision(1)
+                            << "Land gate: waiting yaw align err="
+                            << std::abs(target_yaw_error_rad) * kRadToDeg
+                            << "deg <= " << params_.yaw_align_land_threshold_deg << "deg";
+                        output.land_commit_gate_text = oss.str();
+                    } else if (!velocity_stable) {
+                        std::ostringstream oss;
+                        oss << std::fixed << std::setprecision(2)
+                            << "Land gate: waiting velocity stable vxy=" << horizontal_speed
+                            << "m/s vz=" << vertical_speed
+                            << "m/s yaw_rate=" << yaw_rate_abs * kRadToDeg
+                            << "deg/s";
                         output.land_commit_gate_text = oss.str();
                     }
                     land_commit_conditions_since_ = ros::Time(0);

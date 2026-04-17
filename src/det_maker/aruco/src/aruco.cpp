@@ -155,7 +155,10 @@ std::vector<ArucoDetection> ArucoDetector::detectMarkers(const cv::Mat& img) {
         
         if (!ids.empty() && ids.size() == corners.size()) {
             for (size_t i = 0; i < ids.size(); i++) {
-                ArucoDetection detection(ids[i], orderQuadCorners(corners[i]));
+                // Use detector-provided corner order directly.
+                // Reordering by image geometry can break ID-consistent corner semantics
+                // and cause pose/yaw branch jumps in PnP.
+                ArucoDetection detection(ids[i], corners[i]);
                 detections.push_back(detection);
                 
                 ROS_DEBUG("ArUco mark detected: ID=%d, center point=(%.1f,%.1f), angle=%.1f, area=%.1f",

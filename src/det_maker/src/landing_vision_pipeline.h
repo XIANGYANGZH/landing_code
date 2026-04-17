@@ -189,6 +189,10 @@ private:
     geometry_msgs::Point filtered_relative_body_;
     double filtered_marker_yaw_local_rad_ = 0.0;
     double filtered_marker_yaw_body_rad_ = 0.0;
+    bool pnp_guess_valid_ = false;
+    int pnp_guess_marker_id_ = -1;
+    cv::Vec3d pnp_guess_rvec_ = cv::Vec3d(0.0, 0.0, 0.0);
+    cv::Vec3d pnp_guess_tvec_ = cv::Vec3d(0.0, 0.0, 0.0);
     ros::Time last_filter_update_time_ = ros::Time(0);
 };
 
