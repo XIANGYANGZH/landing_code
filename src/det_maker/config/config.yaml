@@ -70,8 +70,8 @@
   # For AUTO.RTL, if dock_lat/lon/alt is not configured the node will use home_position as the return/handoff target.
   mission_handoff_radius_m: 3.0
   search_height_m: 2.0
-  xy_align_descent_threshold_m: 0.35
-  xy_align_land_threshold_m: 0.05
+  xy_align_descent_threshold_m: 0.05
+  xy_align_land_threshold_m: 0.03
   land_commit_height_m: 0.2
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
@@ -81,7 +81,7 @@
   descent_height_d_gain: 0.0
   search_descent_rate_mps: 0.25
   aligned_descent_rate_mps: 0.18
-  unaligned_descent_rate_mps: 0.05
+  unaligned_descent_rate_mps: 0.00
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
   xy_velocity_p_gain: 3.0
@@ -112,11 +112,11 @@
   land_commit_max_horizontal_speed_mps: 0.08
   land_commit_max_vertical_speed_mps: 0.08
   land_commit_max_yaw_rate_deg_s: 10.0
-  land_commit_hold_time_s: 0.3
+  land_commit_hold_time_s: 0.8
   max_target_age_s: 0.35
   marker_lost_timeout_s: 1.5
-  search_stable_detection_frames: 1
-  land_commit_stable_detection_frames: 2
+  search_stable_detection_frames: 2
+  land_commit_stable_detection_frames: 3
   descent_recovery_enabled: true
   descent_recovery_attempts_max: 2
   descent_recovery_safe_hover_height_m: 6.0

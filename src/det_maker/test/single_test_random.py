@@ -27,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import termios
 import threading
 import time
 from dataclasses import dataclass
@@ -586,6 +587,13 @@ class SingleRandomStabilityTester:
         self._mission_pull_thread: Optional[threading.Thread] = None
         self._mission_pull_active = False
         self._mission_commander: Optional[RandomMissionCommander] = None
+        self._cleanup_done = False
+        self._stdin_termios = None
+        if sys.stdin.isatty():
+            try:
+                self._stdin_termios = termios.tcgetattr(sys.stdin.fileno())
+            except Exception:
+                self._stdin_termios = None
 
     def log(self, msg: str) -> None:
         now = datetime.now().strftime("%H:%M:%S")
@@ -866,15 +874,73 @@ class SingleRandomStabilityTester:
     def stop_stack(self) -> None:
         for proc in reversed(self._stack_processes):
             self.log(f"Stopping {proc.name}...")
-            proc.stop()
+            try:
+                proc.stop()
+            except Exception as exc:  # pylint: disable=broad-except
+                self.log(f"Warning: failed to stop {proc.name}: {exc}")
         self._stack_processes = []
 
     def stop_roscore_if_owned(self) -> None:
         if self._owns_roscore and self._roscore_proc is not None:
             self.log("Stopping roscore...")
-            self._roscore_proc.stop()
+            try:
+                self._roscore_proc.stop()
+            except Exception as exc:  # pylint: disable=broad-except
+                self.log(f"Warning: failed to stop roscore cleanly: {exc}")
             self._roscore_proc = None
             self._owns_roscore = False
+
+    def _force_kill_residual_processes(self) -> None:
+        patterns = [
+            r"/sh/2\.sh",
+            r"/sh/1\.sh",
+            r"sim_rc\.py",
+            r"vision_pose_bridge\.py",
+            r"offboard_keyboard\.py",
+            r"det_maker_node",
+            r"mavros_node",
+            r"rosmaster --core",
+            r"roscore",
+            r"gzserver",
+            r"gzclient",
+            r"px4_sitl_default/bin/px4",
+            r"sitl_run\.sh",
+        ]
+        for pattern in patterns:
+            try:
+                subprocess.run(["pkill", "-9", "-f", pattern], check=False)
+            except Exception:
+                pass
+
+    def _restore_terminal(self) -> None:
+        try:
+            if self._stdin_termios is not None and sys.stdin.isatty():
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._stdin_termios)
+        except Exception:
+            pass
+        try:
+            subprocess.run(["stty", "sane"], check=False)
+        except Exception:
+            pass
+
+    def _cleanup_after_interrupt_or_exit(self) -> None:
+        if self._cleanup_done:
+            return
+        self._cleanup_done = True
+        try:
+            self.stop_mission_waypoint_refresh()
+        except Exception:
+            pass
+        try:
+            self.stop_stack()
+        except Exception:
+            pass
+        try:
+            self.stop_roscore_if_owned()
+        except Exception:
+            pass
+        self._force_kill_residual_processes()
+        self._restore_terminal()
 
     def run_random_mission(self, plan: RandomSortiePlan) -> None:
         if self._monitor is None:
@@ -1165,6 +1231,7 @@ class SingleRandomStabilityTester:
         self.ensure_ros_master()
         self.init_ros()
         results: List[SortieResult] = []
+        interrupted = False
         try:
             for i in range(1, self.args.sorties + 1):
                 self.log(f"========== Sortie {i}/{self.args.sorties} ==========")
@@ -1196,13 +1263,19 @@ class SingleRandomStabilityTester:
                     self.stop_stack()
                     time.sleep(max(0.0, self.args.inter_sortie_wait_s))
                 results.append(result)
+        except KeyboardInterrupt:
+            interrupted = True
+            self.log("KeyboardInterrupt received, stopping and cleaning up all background processes...")
         finally:
-            self.stop_roscore_if_owned()
+            self._cleanup_after_interrupt_or_exit()
 
-        self.print_summary_table(results)
-        csv_path = self.save_csv(results)
-        self.log(f"CSV saved: {csv_path}")
-        return 0
+        if results:
+            self.print_summary_table(results)
+            csv_path = self.save_csv(results)
+            self.log(f"CSV saved: {csv_path}")
+        else:
+            self.log("No completed sortie results to summarize.")
+        return 130 if interrupted else 0
 
 
 def parse_args() -> argparse.Namespace:
@@ -1256,7 +1329,22 @@ def main() -> int:
         print("mission annulus radii are invalid", file=sys.stderr)
         return 2
     tester = SingleRandomStabilityTester(args)
-    return tester.run()
+
+    old_int = signal.getsignal(signal.SIGINT)
+    old_term = signal.getsignal(signal.SIGTERM)
+
+    def _signal_handler(signum, _frame):
+        tester.log(f"Signal {signum} received, forcing cleanup...")
+        tester._cleanup_after_interrupt_or_exit()
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, _signal_handler)
+    signal.signal(signal.SIGTERM, _signal_handler)
+    try:
+        return tester.run()
+    finally:
+        signal.signal(signal.SIGINT, old_int)
+        signal.signal(signal.SIGTERM, old_term)
 
 
 if __name__ == "__main__":
