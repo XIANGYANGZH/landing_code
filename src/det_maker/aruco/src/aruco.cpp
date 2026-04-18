@@ -4,6 +4,13 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <thread>
+
+extern "C" {
+#include <apriltag/tag16h5.h>
+#include <apriltag/tag25h9.h>
+#include <apriltag/tag36h11.h>
+}
 
 namespace {
 
@@ -30,6 +37,31 @@ std::vector<cv::Point2f> orderQuadCorners(const std::vector<cv::Point2f>& corner
     ordered[2] = corners[max_sum];
     ordered[3] = corners[max_diff];
     return ordered;
+}
+
+std::vector<cv::Point2f> RotateCorners(const std::vector<cv::Point2f>& corners, int shift) {
+    std::vector<cv::Point2f> out(4);
+    for (int i = 0; i < 4; ++i) {
+        out[i] = corners[(i + shift) % 4];
+    }
+    return out;
+}
+
+std::vector<cv::Point2f> ReverseCorners(const std::vector<cv::Point2f>& corners) {
+    return {corners[0], corners[3], corners[2], corners[1]};
+}
+
+double CornerSequenceDistance(const std::vector<cv::Point2f>& a,
+                              const std::vector<cv::Point2f>& b) {
+    if (a.size() != 4 || b.size() != 4) {
+        return std::numeric_limits<double>::infinity();
+    }
+    double s = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const cv::Point2f d = a[i] - b[i];
+        s += std::sqrt(d.x * d.x + d.y * d.y);
+    }
+    return s;
 }
 
 }  // namespace
@@ -74,7 +106,18 @@ void ArucoDetection::calculateProperties() {
 }
 
 // ArucoDetector实现
-ArucoDetector::ArucoDetector(int dict_id) : dictionary_id(dict_id) {}
+ArucoDetector::ArucoDetector(int dict_id)
+    : dictionary_id(dict_id),
+      backend_(Backend::OPENCV_ARUCO),
+      apriltag_detector_(nullptr),
+      apriltag_family_(nullptr),
+      apriltag_family_destroy_(nullptr),
+      has_global_corner_heading_(false),
+      global_corner_heading_rad_(0.0) {}
+
+ArucoDetector::~ArucoDetector() {
+    cleanupAprilTag3Backend();
+}
 
 bool ArucoDetector::IsAprilTagDictionary(int dict_id) {
     return dict_id == cv::aruco::DICT_APRILTAG_16h5 ||
@@ -83,7 +126,7 @@ bool ArucoDetector::IsAprilTagDictionary(int dict_id) {
            dict_id == cv::aruco::DICT_APRILTAG_36h11;
 }
 
-bool ArucoDetector::initialize() {
+bool ArucoDetector::initializeOpenCvBackend() {
     try {
         dictionary = cv::aruco::getPredefinedDictionary(
             cv::aruco::PREDEFINED_DICTIONARY_NAME(dictionary_id));
@@ -121,8 +164,8 @@ bool ArucoDetector::initialize() {
             detector_params->aprilTagDeglitch = 0;
         }
 
-        const char* dictionary_type = IsAprilTagDictionary(dictionary_id) ? "AprilTag family" : "ArUco dictionary";
-        ROS_INFO("%s dictionary initialization successful, dictionary ID: %d",
+        const char* dictionary_type = IsAprilTagDictionary(dictionary_id) ? "AprilTag family (OpenCV backend)" : "ArUco dictionary";
+        ROS_INFO("%s initialization successful, dictionary ID: %d",
                  dictionary_type,
                  dictionary_id);
         return true;
@@ -133,6 +176,152 @@ bool ArucoDetector::initialize() {
     }
 }
 
+bool ArucoDetector::initializeAprilTag3Backend() {
+    cleanupAprilTag3Backend();
+
+    switch (dictionary_id) {
+        case cv::aruco::DICT_APRILTAG_16h5:
+            apriltag_family_ = tag16h5_create();
+            apriltag_family_destroy_ = tag16h5_destroy;
+            break;
+        case cv::aruco::DICT_APRILTAG_25h9:
+            apriltag_family_ = tag25h9_create();
+            apriltag_family_destroy_ = tag25h9_destroy;
+            break;
+        case cv::aruco::DICT_APRILTAG_36h11:
+            apriltag_family_ = tag36h11_create();
+            apriltag_family_destroy_ = tag36h11_destroy;
+            break;
+        default:
+            ROS_WARN("AprilTag3 backend does not support dictionary ID=%d, fallback to OpenCV backend", dictionary_id);
+            return false;
+    }
+
+    if (apriltag_family_ == nullptr || apriltag_family_destroy_ == nullptr) {
+        ROS_ERROR("Failed to create AprilTag3 family for dictionary ID=%d", dictionary_id);
+        cleanupAprilTag3Backend();
+        return false;
+    }
+
+    apriltag_detector_ = apriltag_detector_create();
+    if (apriltag_detector_ == nullptr) {
+        ROS_ERROR("Failed to create AprilTag3 detector");
+        cleanupAprilTag3Backend();
+        return false;
+    }
+
+    const unsigned int hw_threads = std::max(1u, std::thread::hardware_concurrency());
+    apriltag_detector_->nthreads = static_cast<int>(std::min(4u, hw_threads));
+    apriltag_detector_->quad_decimate = 1.0f;
+    apriltag_detector_->quad_sigma = 0.0f;
+    apriltag_detector_->refine_edges = 1;
+    apriltag_detector_->decode_sharpening = 0.25;
+    apriltag_detector_->debug = 0;
+    apriltag_detector_->qtp.min_cluster_pixels = 5;
+    apriltag_detector_->qtp.max_nmaxima = 10;
+    apriltag_detector_->qtp.critical_rad = 10.0f * static_cast<float>(CV_PI) / 180.0f;
+    apriltag_detector_->qtp.cos_critical_rad = std::cos(apriltag_detector_->qtp.critical_rad);
+    apriltag_detector_->qtp.max_line_fit_mse = 10.0f;
+    apriltag_detector_->qtp.min_white_black_diff = 5;
+    apriltag_detector_->qtp.deglitch = 0;
+
+    apriltag_detector_add_family(apriltag_detector_, apriltag_family_);
+    backend_ = Backend::APRILTAG3;
+    ROS_INFO("AprilTag3 backend initialized successfully, dictionary ID: %d, nthreads=%d",
+             dictionary_id,
+             apriltag_detector_->nthreads);
+    return true;
+}
+
+void ArucoDetector::cleanupAprilTag3Backend() {
+    if (apriltag_detector_ != nullptr) {
+        apriltag_detector_destroy(apriltag_detector_);
+        apriltag_detector_ = nullptr;
+    }
+    if (apriltag_family_ != nullptr && apriltag_family_destroy_ != nullptr) {
+        apriltag_family_destroy_(apriltag_family_);
+    }
+    apriltag_family_ = nullptr;
+    apriltag_family_destroy_ = nullptr;
+}
+
+std::vector<cv::Point2f> ArucoDetector::NormalizeAprilTagCorners(
+    int marker_id,
+    const std::vector<cv::Point2f>& corners) {
+    if (corners.size() != 4) {
+        return corners;
+    }
+
+    std::vector<std::vector<cv::Point2f>> candidates;
+    candidates.reserve(8);
+    for (int s = 0; s < 4; ++s) {
+        candidates.push_back(RotateCorners(corners, s));
+    }
+    const auto reversed = ReverseCorners(corners);
+    for (int s = 0; s < 4; ++s) {
+        candidates.push_back(RotateCorners(reversed, s));
+    }
+
+    auto edge_heading = [](const std::vector<cv::Point2f>& c) -> double {
+        if (c.size() != 4) {
+            return 0.0;
+        }
+        const cv::Point2f e = c[1] - c[0];
+        return std::atan2(static_cast<double>(e.y), static_cast<double>(e.x));
+    };
+    auto angle_diff = [](double a, double b) -> double {
+        return std::abs(std::atan2(std::sin(a - b), std::cos(a - b)));
+    };
+
+    std::vector<cv::Point2f> selected;
+    auto it_prev = prev_apriltag_corners_.find(marker_id);
+    if (it_prev != prev_apriltag_corners_.end()) {
+        const auto& prev = it_prev->second;
+        double best_score = std::numeric_limits<double>::infinity();
+        for (const auto& c : candidates) {
+            const double score = CornerSequenceDistance(c, prev);
+            if (score < best_score) {
+                best_score = score;
+                selected = c;
+            }
+        }
+    } else {
+        // First sighting of this marker ID:
+        // choose candidate that keeps edge heading consistent with the last
+        // globally selected marker, so large->small handoff does not flip yaw phase.
+        if (has_global_corner_heading_) {
+            double best_heading_score = std::numeric_limits<double>::infinity();
+            for (const auto& c : candidates) {
+                const double score = angle_diff(edge_heading(c), global_corner_heading_rad_);
+                if (score < best_heading_score) {
+                    best_heading_score = score;
+                    selected = c;
+                }
+            }
+        }
+        if (selected.empty()) {
+            // Fallback bootstrap when no global reference is available yet.
+            selected = orderQuadCorners(corners);
+        }
+    }
+
+    prev_apriltag_corners_[marker_id] = selected;
+    global_corner_heading_rad_ = edge_heading(selected);
+    has_global_corner_heading_ = true;
+    return selected;
+}
+
+bool ArucoDetector::initialize() {
+    backend_ = Backend::OPENCV_ARUCO;
+    prev_apriltag_corners_.clear();
+    has_global_corner_heading_ = false;
+    global_corner_heading_rad_ = 0.0;
+    if (IsAprilTagDictionary(dictionary_id) && initializeAprilTag3Backend()) {
+        return true;
+    }
+    return initializeOpenCvBackend();
+}
+
 std::vector<ArucoDetection> ArucoDetector::detectMarkers(const cv::Mat& img) {
     std::vector<ArucoDetection> detections;
     
@@ -141,33 +330,79 @@ std::vector<ArucoDetection> ArucoDetector::detectMarkers(const cv::Mat& img) {
         return detections;
     }
     
-    if (dictionary.empty()) {
-        ROS_WARN("ArUco dictionary not initialized, skip detection");
-        return detections;
-    }
-    
-    std::vector<int> ids;
-    std::vector<std::vector<cv::Point2f>> corners;
-    std::vector<std::vector<cv::Point2f>> rejected;
-    
     try {
-        cv::aruco::detectMarkers(img, dictionary, corners, ids, detector_params, rejected);
-        
-        if (!ids.empty() && ids.size() == corners.size()) {
-            for (size_t i = 0; i < ids.size(); i++) {
-                // Use detector-provided corner order directly.
-                // Reordering by image geometry can break ID-consistent corner semantics
-                // and cause pose/yaw branch jumps in PnP.
-                ArucoDetection detection(ids[i], corners[i]);
-                detections.push_back(detection);
-                
-                ROS_DEBUG("ArUco mark detected: ID=%d, center point=(%.1f,%.1f), angle=%.1f, area=%.1f",
-                     detection.id, detection.center.x, detection.center.y, 
-                     detection.rotation_angle, detection.area);
+        if (backend_ == Backend::APRILTAG3) {
+            if (apriltag_detector_ == nullptr) {
+                ROS_WARN("AprilTag3 detector not initialized, skip detection");
+                return detections;
+            }
+
+            cv::Mat gray;
+            if (img.channels() == 1) {
+                gray = img;
+            } else {
+                cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
+            }
+
+            image_u8_t im{gray.cols, gray.rows, static_cast<int>(gray.step), gray.data};
+
+            zarray_t* raw_detections = apriltag_detector_detect(apriltag_detector_, &im);
+            if (raw_detections != nullptr) {
+                const int count = zarray_size(raw_detections);
+                detections.reserve(static_cast<size_t>(count));
+                for (int i = 0; i < count; ++i) {
+                    apriltag_detection_t* det = nullptr;
+                    zarray_get(raw_detections, i, &det);
+                    if (det == nullptr) {
+                        continue;
+                    }
+                    std::vector<cv::Point2f> corners(4);
+                    for (int k = 0; k < 4; ++k) {
+                        corners[k] = cv::Point2f(static_cast<float>(det->p[k][0]),
+                                                 static_cast<float>(det->p[k][1]));
+                    }
+                    // Normalize to a temporally continuous corner order to avoid
+                    // PnP branch flips and yaw jumps across frames.
+                    const std::vector<cv::Point2f> pnp_corners =
+                        NormalizeAprilTagCorners(det->id, corners);
+                    ArucoDetection detection(det->id, pnp_corners);
+                    detections.push_back(detection);
+                    ROS_DEBUG("AprilTag3 detected: ID=%d, center=(%.1f,%.1f), angle=%.1f, area=%.1f",
+                              detection.id,
+                              detection.center.x,
+                              detection.center.y,
+                              detection.rotation_angle,
+                              detection.area);
+                }
+                apriltag_detections_destroy(raw_detections);
+            }
+        } else {
+            if (dictionary.empty()) {
+                ROS_WARN("ArUco dictionary not initialized, skip detection");
+                return detections;
+            }
+
+            std::vector<int> ids;
+            std::vector<std::vector<cv::Point2f>> corners;
+            std::vector<std::vector<cv::Point2f>> rejected;
+            cv::aruco::detectMarkers(img, dictionary, corners, ids, detector_params, rejected);
+
+            if (!ids.empty() && ids.size() == corners.size()) {
+                for (size_t i = 0; i < ids.size(); i++) {
+                    // Use detector-provided corner order directly.
+                    // Reordering by image geometry can break ID-consistent corner semantics
+                    // and cause pose/yaw branch jumps in PnP.
+                    ArucoDetection detection(ids[i], corners[i]);
+                    detections.push_back(detection);
+
+                    ROS_DEBUG("ArUco mark detected: ID=%d, center point=(%.1f,%.1f), angle=%.1f, area=%.1f",
+                              detection.id, detection.center.x, detection.center.y,
+                              detection.rotation_angle, detection.area);
+                }
             }
         }
     } catch (const std::exception& e) {
-        ROS_WARN("Abnormalities occurred during ArUco detection process: %s", e.what());
+        ROS_WARN("Abnormalities occurred during marker detection process: %s", e.what());
     }
     
     return detections;

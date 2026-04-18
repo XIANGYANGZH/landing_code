@@ -925,7 +925,8 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
         !last_filter_update_time_.isZero() &&
         (now - last_filter_update_time_).toSec() > params_.filter_reset_timeout_s;
 
-    if (!filter_initialized_ || filter_timed_out) {
+    const bool marker_switched = filter_initialized_ && (filtered_marker_id_ != detection.id);
+    if (!filter_initialized_ || filter_timed_out || marker_switched) {
         ResetFilterState();
         filtered_marker_id_ = detection.id;
         filtered_relative_body_.x = offset_body[0];
@@ -959,12 +960,12 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
             }
         }
         filter_initialized_ = true;
-    } else if (filtered_marker_id_ != detection.id) {
-        // Soft switch between markers that represent the same landing target.
-        // Keep filtered position continuity to avoid control jumps.
-        filtered_marker_id_ = detection.id;
-        pnp_guess_valid_ = false;
-        pnp_guess_marker_id_ = -1;
+        if (marker_switched) {
+            // Hard reset on marker handoff (large->small / small->large) to avoid
+            // carrying stale filter state between different marker scales.
+            pnp_guess_valid_ = false;
+            pnp_guess_marker_id_ = -1;
+        }
     }
 
     geometry_msgs::Point raw_body;

@@ -9,6 +9,7 @@ add_definitions(-DAPI_EXPORTS)
 include_directories("/usr/include/eigen3")
 
 find_package(OpenCV REQUIRED)
+find_library(APRILTAG_LIBRARY apriltag REQUIRED)
 find_package(catkin REQUIRED COMPONENTS
     gazebo_msgs
     roscpp
@@ -76,6 +77,7 @@ endif()
 target_link_libraries(det_maker_node
     ${OpenCV_LIBS}
     ${catkin_LIBRARIES}
+    ${APRILTAG_LIBRARY}
 )
 
 if(realsense2_FOUND)

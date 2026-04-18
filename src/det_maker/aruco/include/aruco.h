@@ -3,9 +3,14 @@
 
 #include <opencv2/opencv.hpp>
 #include <opencv2/aruco.hpp>
+#include <unordered_map>
 #include <vector>
 #include <ros/ros.h>
 #include "BYTETracker.h"  // 引入Object结构体定义
+
+extern "C" {
+#include <apriltag/apriltag.h>
+}
 
 /**
  * @brief ArUco检测结果结构体
@@ -29,9 +34,29 @@ private:
  */
 class ArucoDetector {
 private:
+    enum class Backend {
+        OPENCV_ARUCO,
+        APRILTAG3
+    };
+
     cv::Ptr<cv::aruco::Dictionary> dictionary;
     cv::Ptr<cv::aruco::DetectorParameters> detector_params;
     int dictionary_id;
+    Backend backend_;
+
+    apriltag_detector_t* apriltag_detector_;
+    apriltag_family_t* apriltag_family_;
+    void (*apriltag_family_destroy_)(apriltag_family_t*);
+    std::unordered_map<int, std::vector<cv::Point2f>> prev_apriltag_corners_;
+    bool has_global_corner_heading_;
+    double global_corner_heading_rad_;
+
+    bool initializeOpenCvBackend();
+    bool initializeAprilTag3Backend();
+    void cleanupAprilTag3Backend();
+    std::vector<cv::Point2f> NormalizeAprilTagCorners(
+        int marker_id,
+        const std::vector<cv::Point2f>& corners);
     
 public:
     /**
@@ -43,7 +68,7 @@ public:
     /**
      * @brief 析构函数
      */
-    ~ArucoDetector() = default;
+    ~ArucoDetector();
     
     /**
      * @brief 初始化ArUco字典
