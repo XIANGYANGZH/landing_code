@@ -13,7 +13,7 @@
   # Single centered 9 cm AprilTag on a 10 cm board.
   marker_size_m: 0.09
   max_reprojection_error_px: 8.0
-  min_pnp_depth_m: 0.05
+  min_pnp_depth_m: 0.02
   position_filter_alpha: 0.5
   yaw_filter_alpha: 0.25
   filter_reset_timeout_s: 1.0
@@ -31,9 +31,18 @@
   mission_final_waypoint_max_distance_to_dock_m: 5.0
   return_flight_mode: "AUTO.RTL"
   # Single-marker AprilTag landing target configuration.
-  # The landing target center coincides with the marker center.
+  # Dual-marker board:
+  # - Large marker keeps mid/high-altitude lock stability.
+  # - Small corner marker is used only at low altitude for fine alignment.
   marker_layout:
-    - { id: 10, size_m: 0.09, target_offset_x_m: 0.0, target_offset_y_m: 0.0, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 10, size_m: 0.08, target_offset_x_m: 0.0, target_offset_y_m: 0.0, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 1, size_m: 0.008, target_offset_x_m: 0.0, target_offset_y_m: 0.0, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+  prefer_smaller_marker_when_stable: true
+  prefer_smaller_marker_below_height_m: 0.35
+  marker_priority_stable_frames: 2
+  marker_priority_release_missing_frames: 3
+  marker_priority_min_area_ratio: 0.005
+  marker_priority_min_area_px: 12.0
   # Match the local Gazebo fpv_cam override:
   # 1920x1080 pinhole camera with 120 deg horizontal FOV.
   camera_fx: 554.256258
@@ -72,8 +81,8 @@
   search_height_m: 2.0
   xy_align_descent_threshold_m: 0.05
   xy_align_land_threshold_m: 0.03
-  land_commit_height_m: 0.2
-  land_commit_height_hold_tolerance_m: 0.01
+  land_commit_height_m: 0.15
+  land_commit_height_hold_tolerance_m: 0.02
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
   search_height_d_gain: 0.0
@@ -83,13 +92,16 @@
   search_descent_rate_mps: 0.25
   aligned_descent_rate_mps: 0.18
   unaligned_descent_rate_mps: 0.05
+  small_marker_unaligned_descent_rate_mps: 0.00
+  low_altitude_descent_start_height_m: 0.35
+  low_altitude_descent_rate_mps: 0.05
   xy_position_gain: 0.75
   max_xy_step_m: 0.25
   xy_velocity_p_gain: 3.0
   xy_velocity_i_gain: 0.2
   xy_velocity_d_gain: 0.3
   max_xy_velocity_mps: 0.35
-  search_pattern_enabled: true
+  search_pattern_enabled: false
   search_pattern_type: "figure8"
   search_pattern_figure8_aspect_ratio: 0.80
   search_pattern_max_xy_velocity_mps: 2.5
@@ -114,6 +126,9 @@
   land_commit_max_vertical_speed_mps: 0.08
   land_commit_max_yaw_rate_deg_s: 10.0
   land_commit_hold_time_s: 0.8
+  land_commit_height_violation_grace_s: 0.25
+  precommit_geometry_hold_time_s: 0.35
+  precommit_geometry_guard_start_height_m: 0.35
   max_target_age_s: 0.35
   marker_lost_timeout_s: 1.5
   search_stable_detection_frames: 2

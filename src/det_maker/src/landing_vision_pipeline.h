@@ -3,6 +3,7 @@
 
 #include <limits>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <geometry_msgs/Point.h>
@@ -25,6 +26,7 @@ struct TargetInfo {
     bool local_yaw_valid;
     bool body_yaw_valid;
     int marker_id;
+    double marker_size_m;
     float dx;
     float dy;
     float dz;
@@ -48,6 +50,7 @@ struct TargetInfo {
           local_yaw_valid(false),
           body_yaw_valid(false),
           marker_id(-1),
+          marker_size_m(0.0),
           dx(0.0f),
           dy(0.0f),
           dz(0.0f),
@@ -78,6 +81,7 @@ struct TargetInfo {
           local_yaw_valid(false),
           body_yaw_valid(false),
           marker_id(id),
+          marker_size_m(0.0),
           dx(0.0f),
           dy(0.0f),
           dz(0.0f),
@@ -168,7 +172,8 @@ private:
     bool IsMarkerAllowed(int marker_id) const;
     double GetMarkerSizeMeters(int marker_id) const;
     double GetMarkerTargetOffsetNormMeters(int marker_id) const;
-    int FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections) const;
+    void UpdateMarkerStreaks(const std::vector<ArucoDetection>& detections);
+    int FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections);
     void ResetFilterState();
     geometry_msgs::Point FilterPoint(const geometry_msgs::Point& raw_point);
     double FilterAngle(double raw_angle_rad, double& filtered_angle_rad);
@@ -184,6 +189,12 @@ private:
     bool use_mouse_selection_ = false;
     int selected_track_id_ = -1;
     std::vector<STrack> current_tracks_;
+    std::unordered_map<int, int> marker_streak_frames_;
+    bool last_vehicle_height_valid_ = false;
+    double last_vehicle_height_m_ = std::numeric_limits<double>::infinity();
+    ros::Time last_vehicle_height_update_time_ = ros::Time(0);
+    int locked_priority_marker_id_ = -1;
+    int locked_priority_marker_missing_frames_ = 0;
     bool filter_initialized_ = false;
     int filtered_marker_id_ = -1;
     geometry_msgs::Point filtered_relative_body_;

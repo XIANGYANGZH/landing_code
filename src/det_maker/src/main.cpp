@@ -646,6 +646,12 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<double>("parameters/search_descent_rate_mps", g_autonomy_params.search_descent_rate_mps, 0.35);
     nh.param<double>("parameters/aligned_descent_rate_mps", g_autonomy_params.aligned_descent_rate_mps, 0.25);
     nh.param<double>("parameters/unaligned_descent_rate_mps", g_autonomy_params.unaligned_descent_rate_mps, 0.08);
+    nh.param<double>("parameters/low_altitude_descent_start_height_m",
+                     g_autonomy_params.low_altitude_descent_start_height_m,
+                     0.35);
+    nh.param<double>("parameters/low_altitude_descent_rate_mps",
+                     g_autonomy_params.low_altitude_descent_rate_mps,
+                     0.05);
     nh.param<double>("parameters/xy_position_gain", g_autonomy_params.xy_position_gain, 0.75);
     nh.param<double>("parameters/max_xy_step_m", g_autonomy_params.max_xy_step_m, 0.25);
     nh.param<double>("parameters/xy_velocity_p_gain", g_autonomy_params.xy_velocity_p_gain, 0.75);
@@ -718,6 +724,15 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<double>("parameters/land_commit_height_hold_tolerance_m",
                      g_autonomy_params.land_commit_height_hold_tolerance_m,
                      0.01);
+    nh.param<double>("parameters/land_commit_height_violation_grace_s",
+                     g_autonomy_params.land_commit_height_violation_grace_s,
+                     0.25);
+    nh.param<double>("parameters/precommit_geometry_hold_time_s",
+                     g_autonomy_params.precommit_geometry_hold_time_s,
+                     0.35);
+    nh.param<double>("parameters/precommit_geometry_guard_start_height_m",
+                     g_autonomy_params.precommit_geometry_guard_start_height_m,
+                     0.35);
     nh.param<double>("parameters/max_target_age_s", g_autonomy_params.max_target_age_s, 0.25);
     nh.param<double>("parameters/marker_lost_timeout_s", g_autonomy_params.marker_lost_timeout_s, 0.8);
     int legacy_stable_detection_frames = g_autonomy_params.stable_detection_frames;
@@ -782,6 +797,27 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<std::string>("parameters/manual_takeover_mode",
                           g_autonomy_params.manual_takeover_mode,
                           "ALTCTL");
+    nh.param<bool>("parameters/prefer_smaller_marker_when_stable",
+                   g_autonomy_params.prefer_smaller_marker_when_stable,
+                   true);
+    nh.param<double>("parameters/prefer_smaller_marker_below_height_m",
+                     g_autonomy_params.prefer_smaller_marker_below_height_m,
+                     0.6);
+    nh.param<int>("parameters/marker_priority_stable_frames",
+                  g_autonomy_params.marker_priority_stable_frames,
+                  3);
+    nh.param<int>("parameters/marker_priority_release_missing_frames",
+                  g_autonomy_params.marker_priority_release_missing_frames,
+                  3);
+    nh.param<double>("parameters/marker_priority_min_area_ratio",
+                     g_autonomy_params.marker_priority_min_area_ratio,
+                     0.04);
+    nh.param<double>("parameters/marker_priority_min_area_px",
+                     g_autonomy_params.marker_priority_min_area_px,
+                     25.0);
+    nh.param<double>("parameters/small_marker_unaligned_descent_rate_mps",
+                     g_autonomy_params.small_marker_unaligned_descent_rate_mps,
+                     0.0);
     if (!LoadMarkerLayout(nh, g_autonomy_params)) {
         return false;
     }
@@ -920,14 +956,22 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.yaw_control_stable_delta_deg,
              g_autonomy_params.yaw_control_stable_hold_time_s,
              g_autonomy_params.yaw_align_land_threshold_deg);
-    ROS_INFO("Land commit gate: vxy<=%.2fm/s vz<=%.2fm/s yaw_rate<=%.1fdeg/s hold>=%.2fs height=%.2fm hold_tol=%.3fm velocity_topic=%s",
+    ROS_INFO("Land commit gate: vxy<=%.2fm/s vz<=%.2fm/s yaw_rate<=%.1fdeg/s hold>=%.2fs height=%.2fm hold_tol=%.3fm rebound_grace=%.2fs velocity_topic=%s",
              g_autonomy_params.land_commit_max_horizontal_speed_mps,
              g_autonomy_params.land_commit_max_vertical_speed_mps,
              g_autonomy_params.land_commit_max_yaw_rate_deg_s,
              g_autonomy_params.land_commit_hold_time_s,
              g_autonomy_params.land_commit_height_m,
              g_autonomy_params.land_commit_height_hold_tolerance_m,
+             g_autonomy_params.land_commit_height_violation_grace_s,
              g_autonomy_params.velocity_topic.c_str());
+    ROS_INFO("Descent shaping: aligned_vz=%.2f unaligned_vz=%.2f low_alt_start<=%.2fm low_alt_vz_max=%.2f precommit_hold=%.2fs precommit_start<=%.2fm",
+             g_autonomy_params.aligned_descent_rate_mps,
+             g_autonomy_params.unaligned_descent_rate_mps,
+             g_autonomy_params.low_altitude_descent_start_height_m,
+             g_autonomy_params.low_altitude_descent_rate_mps,
+             g_autonomy_params.precommit_geometry_hold_time_s,
+             g_autonomy_params.precommit_geometry_guard_start_height_m);
     ROS_INFO("Target freshness: max age=%.3fs lost timeout=%.3fs",
              g_autonomy_params.max_target_age_s,
              g_autonomy_params.marker_lost_timeout_s);
@@ -950,6 +994,15 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.rc_override_hold_time_s,
              g_autonomy_params.manual_takeover_mode.c_str());
     ROS_INFO("Marker layout entries: %zu", g_autonomy_params.marker_layout.size());
+    ROS_INFO("Marker priority: prefer_smaller=%s below_height<=%.2fm stable_frames>=%d release_missing=%d min_area_ratio=%.3f min_area_px=%.1f",
+             g_autonomy_params.prefer_smaller_marker_when_stable ? "true" : "false",
+             g_autonomy_params.prefer_smaller_marker_below_height_m,
+             g_autonomy_params.marker_priority_stable_frames,
+             g_autonomy_params.marker_priority_release_missing_frames,
+             g_autonomy_params.marker_priority_min_area_ratio,
+             g_autonomy_params.marker_priority_min_area_px);
+    ROS_INFO("Small-marker descent limiter: unaligned_vz_max=%.2fm/s (<0 disabled)",
+             g_autonomy_params.small_marker_unaligned_descent_rate_mps);
     for (const auto& entry : g_autonomy_params.marker_layout) {
         ROS_INFO("  Marker %d size=%.3fm target_offset=(%.3f, %.3f, %.3f)m yaw_offset=%.1fdeg",
                  entry.id,
@@ -1197,6 +1250,8 @@ void publishThread(double publish_rate, ros::ServiceClient& mode_client) {
         }
 
         sm_input.target.pose_valid = current_target.pose_valid;
+        sm_input.target.marker_id = current_target.marker_id;
+        sm_input.target.marker_size_m = current_target.marker_size_m;
         sm_input.target.yaw_valid = current_target.yaw_valid;
         sm_input.target.local_yaw_valid = current_target.local_yaw_valid;
         sm_input.target.body_yaw_valid = current_target.body_yaw_valid;

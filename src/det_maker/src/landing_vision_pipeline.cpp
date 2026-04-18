@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <string>
+#include <unordered_set>
 
 #include <tf2/LinearMath/Matrix3x3.h>
 #include <tf2/LinearMath/Quaternion.h>
@@ -61,6 +62,12 @@ TargetInfo LandingVisionPipeline::BuildTargetInfo(
     const geometry_msgs::PoseStamped& current_pose,
     bool pose_available) {
     TargetInfo info;
+    if (pose_available) {
+        last_vehicle_height_m_ = std::max(0.0, static_cast<double>(current_pose.pose.position.z));
+        last_vehicle_height_valid_ = std::isfinite(last_vehicle_height_m_);
+        last_vehicle_height_update_time_ = ros::Time::now();
+    }
+    UpdateMarkerStreaks(detections);
     if (detections.empty()) {
         return info;
     }
@@ -534,7 +541,32 @@ double LandingVisionPipeline::GetMarkerTargetOffsetNormMeters(int marker_id) con
                      layout->target_offset_z_m * layout->target_offset_z_m);
 }
 
-int LandingVisionPipeline::FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections) const {
+void LandingVisionPipeline::UpdateMarkerStreaks(const std::vector<ArucoDetection>& detections) {
+    std::unordered_set<int> seen_ids;
+    seen_ids.reserve(detections.size());
+
+    for (const auto& detection : detections) {
+        if (!IsMarkerAllowed(detection.id)) {
+            continue;
+        }
+        seen_ids.insert(detection.id);
+        const int previous = marker_streak_frames_.count(detection.id) ? marker_streak_frames_[detection.id] : 0;
+        marker_streak_frames_[detection.id] = std::min(1000, previous + 1);
+    }
+
+    for (auto it = marker_streak_frames_.begin(); it != marker_streak_frames_.end();) {
+        if (seen_ids.find(it->first) == seen_ids.end()) {
+            it->second = std::max(0, it->second - 1);
+            if (it->second == 0) {
+                it = marker_streak_frames_.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+}
+
+int LandingVisionPipeline::FindControlledDetectionIndex(const std::vector<ArucoDetection>& detections) {
     if (!use_mouse_selection_) {
         double max_area = 0.0;
         int max_index = -1;
@@ -550,6 +582,103 @@ int LandingVisionPipeline::FindControlledDetectionIndex(const std::vector<ArucoD
 
         if (max_index < 0 || params_.marker_layout.empty()) {
             return max_index;
+        }
+
+        bool small_marker_priority_enabled = params_.prefer_smaller_marker_when_stable;
+        const double height_gate_m = params_.prefer_smaller_marker_below_height_m;
+        if (small_marker_priority_enabled && height_gate_m > 0.0) {
+            const bool height_fresh = last_vehicle_height_valid_ &&
+                                      !last_vehicle_height_update_time_.isZero() &&
+                                      (ros::Time::now() - last_vehicle_height_update_time_).toSec() <= 0.6;
+            small_marker_priority_enabled = height_fresh && (last_vehicle_height_m_ <= height_gate_m);
+        }
+
+        if (small_marker_priority_enabled) {
+            const int stable_frames_required = std::max(1, params_.marker_priority_stable_frames);
+            const double min_area_ratio = std::clamp(params_.marker_priority_min_area_ratio, 0.0, 1.0);
+            const double min_priority_area =
+                std::max(std::max(1.0, params_.marker_priority_min_area_px), max_area * min_area_ratio);
+
+            int priority_index = -1;
+            double priority_marker_size_m = std::numeric_limits<double>::infinity();
+            double priority_area = 0.0;
+
+            for (size_t i = 0; i < detections.size(); ++i) {
+                if (!IsMarkerAllowed(detections[i].id) || detections[i].area < min_priority_area) {
+                    continue;
+                }
+                auto it = marker_streak_frames_.find(detections[i].id);
+                const int streak_frames = (it == marker_streak_frames_.end()) ? 0 : it->second;
+                if (streak_frames < stable_frames_required) {
+                    continue;
+                }
+
+                const double marker_size_m = GetMarkerSizeMeters(detections[i].id);
+                if (priority_index < 0 ||
+                    marker_size_m < priority_marker_size_m - 1e-6 ||
+                    (std::abs(marker_size_m - priority_marker_size_m) <= 1e-6 &&
+                     detections[i].area > priority_area)) {
+                    priority_index = static_cast<int>(i);
+                    priority_marker_size_m = marker_size_m;
+                    priority_area = detections[i].area;
+                }
+            }
+
+            int locked_detection_index = -1;
+            double locked_marker_size_m = std::numeric_limits<double>::infinity();
+            if (locked_priority_marker_id_ >= 0) {
+                for (size_t i = 0; i < detections.size(); ++i) {
+                    if (detections[i].id == locked_priority_marker_id_ &&
+                        IsMarkerAllowed(detections[i].id) &&
+                        detections[i].area >= std::max(1.0, params_.marker_priority_min_area_px * 0.5)) {
+                        locked_detection_index = static_cast<int>(i);
+                        locked_marker_size_m = GetMarkerSizeMeters(detections[i].id);
+                        break;
+                    }
+                }
+            }
+
+            if (priority_index >= 0) {
+                const int priority_marker_id = detections[priority_index].id;
+                const double priority_marker_size_m = GetMarkerSizeMeters(priority_marker_id);
+                if (locked_detection_index >= 0) {
+                    const bool priority_is_strictly_smaller =
+                        std::isfinite(priority_marker_size_m) &&
+                        std::isfinite(locked_marker_size_m) &&
+                        (priority_marker_size_m < locked_marker_size_m - 1e-6);
+                    if (priority_is_strictly_smaller &&
+                        priority_marker_id != locked_priority_marker_id_) {
+                        // Low-altitude handoff rule:
+                        // once a stable smaller marker is available, immediately
+                        // switch control to it and ignore the larger locked marker.
+                        locked_priority_marker_id_ = priority_marker_id;
+                        locked_priority_marker_missing_frames_ = 0;
+                        return priority_index;
+                    }
+                    locked_priority_marker_missing_frames_ = 0;
+                    return locked_detection_index;
+                }
+                locked_priority_marker_id_ = priority_marker_id;
+                locked_priority_marker_missing_frames_ = 0;
+                return priority_index;
+            }
+
+            if (locked_detection_index >= 0) {
+                locked_priority_marker_missing_frames_ = 0;
+                return locked_detection_index;
+            }
+            if (locked_priority_marker_id_ >= 0) {
+                locked_priority_marker_missing_frames_++;
+                if (locked_priority_marker_missing_frames_ >=
+                    std::max(1, params_.marker_priority_release_missing_frames)) {
+                    locked_priority_marker_id_ = -1;
+                    locked_priority_marker_missing_frames_ = 0;
+                }
+            }
+        }
+        if (!small_marker_priority_enabled) {
+            locked_priority_marker_id_ = -1;
+            locked_priority_marker_missing_frames_ = 0;
         }
 
         const double min_preferred_area = std::max(40.0, max_area * 0.20);
@@ -650,6 +779,11 @@ void LandingVisionPipeline::ResetFilterState() {
     pnp_guess_rvec_ = cv::Vec3d(0.0, 0.0, 0.0);
     pnp_guess_tvec_ = cv::Vec3d(0.0, 0.0, 0.0);
     last_filter_update_time_ = ros::Time(0);
+    last_vehicle_height_valid_ = false;
+    last_vehicle_height_m_ = std::numeric_limits<double>::infinity();
+    last_vehicle_height_update_time_ = ros::Time(0);
+    locked_priority_marker_id_ = -1;
+    locked_priority_marker_missing_frames_ = 0;
 }
 
 geometry_msgs::Point LandingVisionPipeline::FilterPoint(const geometry_msgs::Point& raw_point) {
@@ -772,6 +906,7 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
                                 tvec[2] > params_.min_pnp_depth_m;
 
     info.marker_id = detection.id;
+    info.marker_size_m = marker_size_m;
     info.marker_area = detection.area;
     info.reprojection_error = reprojection_error;
     info.pose_valid = raw_pose_valid;
@@ -790,7 +925,7 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
         !last_filter_update_time_.isZero() &&
         (now - last_filter_update_time_).toSec() > params_.filter_reset_timeout_s;
 
-    if (!filter_initialized_ || filtered_marker_id_ != detection.id || filter_timed_out) {
+    if (!filter_initialized_ || filter_timed_out) {
         ResetFilterState();
         filtered_marker_id_ = detection.id;
         filtered_relative_body_.x = offset_body[0];
@@ -824,6 +959,12 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
             }
         }
         filter_initialized_ = true;
+    } else if (filtered_marker_id_ != detection.id) {
+        // Soft switch between markers that represent the same landing target.
+        // Keep filtered position continuity to avoid control jumps.
+        filtered_marker_id_ = detection.id;
+        pnp_guess_valid_ = false;
+        pnp_guess_marker_id_ = -1;
     }
 
     geometry_msgs::Point raw_body;
@@ -884,7 +1025,6 @@ bool LandingVisionPipeline::EstimateMarkerRelativePose(const ArucoDetection& det
     }
 
     last_filter_update_time_ = now;
-
     return true;
 }
 

@@ -6,6 +6,10 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MODEL_ROOT="${PROJECT_DIR}/gazebo"
 MODEL_DIR="${MODEL_ROOT}/landing_board_zxy"
 TEXTURE_DIR="${MODEL_DIR}/materials/textures"
+BOARD_TEXTURE_FILE="${TEXTURE_DIR}/multiscale_aruco_board.png"
+BOARD_CONFIG_FILE="${TEXTURE_DIR}/multiscale_aruco_board_config.yaml"
+BOARD_REGENERATE="${LANDING_BOARD_REGENERATE:-0}"
+BOARD_LAYOUT="${LANDING_BOARD_LAYOUT:-landing_zxy}"
 
 WORLD_NAME="${WORLD_NAME:-default}"
 MODEL_NAME="${MODEL_NAME:-landing_board_zxy}"
@@ -15,13 +19,19 @@ POSE_Z="${3:-0.001}"
 
 mkdir -p "${TEXTURE_DIR}"
 
-python3 "${SCRIPT_DIR}/generate_multiscale_aruco_board.py" \
-  --dictionary-id 20 \
-  --layout landing_zxy \
-  --board-width-mm 100 \
-  --board-height-mm 100 \
-  --dpi 600 \
-  --output-dir "${TEXTURE_DIR}"
+if [[ "${BOARD_REGENERATE}" == "1" || ! -f "${BOARD_TEXTURE_FILE}" || ! -f "${BOARD_CONFIG_FILE}" ]]; then
+  echo "[landing_board] generating texture (layout=${BOARD_LAYOUT})"
+  python3 "${SCRIPT_DIR}/generate_multiscale_aruco_board.py" \
+    --dictionary-id 20 \
+    --layout "${BOARD_LAYOUT}" \
+    --board-width-mm 100 \
+    --board-height-mm 100 \
+    --dpi 600 \
+    --output-dir "${TEXTURE_DIR}"
+else
+  echo "[landing_board] using existing texture: ${BOARD_TEXTURE_FILE}"
+  echo "[landing_board] set LANDING_BOARD_REGENERATE=1 to force regeneration"
+fi
 
 export GAZEBO_MODEL_PATH="${MODEL_ROOT}${GAZEBO_MODEL_PATH:+:${GAZEBO_MODEL_PATH}}"
 

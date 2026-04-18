@@ -117,6 +117,11 @@ struct AutonomyParameters {
     double search_descent_rate_mps = 0.35;
     double aligned_descent_rate_mps = 0.25;
     double unaligned_descent_rate_mps = 0.08;
+    // Low-altitude descent limiter:
+    // when current height is below this threshold, cap descent speed globally.
+    // Set <= 0 to disable.
+    double low_altitude_descent_start_height_m = 0.35;
+    double low_altitude_descent_rate_mps = 0.05;
     double xy_position_gain = 0.75;
     double max_xy_step_m = 0.25;
     double xy_velocity_p_gain = 0.75;
@@ -139,6 +144,16 @@ struct AutonomyParameters {
     // Height hysteresis used after LAND_COMMIT hold timer starts.
     // Entry still requires height <= land_commit_height_m.
     double land_commit_height_hold_tolerance_m = 0.01;
+    // Keep LAND_COMMIT hold timer for a short grace interval when height
+    // temporarily rebounds above hold tolerance.
+    double land_commit_height_violation_grace_s = 0.25;
+    // Pre-commit guard:
+    // In low altitude, before descending to land_commit_height_m, require
+    // geometry alignment to remain stable for this hold time.
+    double precommit_geometry_hold_time_s = 0.35;
+    // Enable precommit geometry hold only below this height.
+    // Set <= land_commit_height_m to disable.
+    double precommit_geometry_guard_start_height_m = 0.35;
     double max_target_age_s = 0.25;
     double marker_lost_timeout_s = 0.8;
     // Minimum consecutive valid marker frames required to leave SEARCH_MARKER.
@@ -166,6 +181,20 @@ struct AutonomyParameters {
     int rc_override_threshold_pwm = 80;
     double rc_override_hold_time_s = 0.15;
     std::string manual_takeover_mode = "ALTCTL";
+    // Marker selection priority:
+    // when enabled and multiple allowed markers are stably visible,
+    // prefer the physically smaller marker for final alignment.
+    bool prefer_smaller_marker_when_stable = true;
+    // Enable small-marker priority only when estimated target height is below this threshold.
+    // Set <= 0 to disable the height gate.
+    double prefer_smaller_marker_below_height_m = 0.6;
+    int marker_priority_stable_frames = 3;
+    int marker_priority_release_missing_frames = 3;
+    double marker_priority_min_area_ratio = 0.04;
+    double marker_priority_min_area_px = 25.0;
+    // Extra safety for small-marker phase: when unaligned, limit descent speed.
+    // Set < 0 to disable special limit.
+    double small_marker_unaligned_descent_rate_mps = 0.0;
     std::vector<MarkerLayoutEntry> marker_layout;
 };
 
@@ -178,6 +207,8 @@ struct DockTarget {
 };
 
 struct LandingTargetObservation {
+    int marker_id = -1;
+    double marker_size_m = 0.0;
     bool pose_valid = false;
     bool yaw_valid = false;
     bool local_yaw_valid = false;
@@ -385,6 +416,8 @@ private:
     bool last_command_valid_ = false;
     LastCommandType last_command_type_ = LastCommandType::NONE;
     ros::Time land_commit_conditions_since_;
+    ros::Time land_commit_height_violation_since_;
+    ros::Time precommit_geometry_since_;
     ros::Time yaw_stable_since_;
     ros::Time last_yaw_measurement_time_;
     double last_yaw_measurement_rad_ = 0.0;

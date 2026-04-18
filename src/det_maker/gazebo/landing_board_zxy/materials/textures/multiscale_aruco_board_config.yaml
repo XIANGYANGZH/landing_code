@@ -1,3 +1,4 @@
 parameters:
   marker_layout:
-    - { id: 10, size_m: 0.090, target_offset_x_m: 0.000, target_offset_y_m: 0.000, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 10, size_m: 0.080, target_offset_x_m: 0.000, target_offset_y_m: 0.000, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
+    - { id: 1, size_m: 0.008, target_offset_x_m: 0.000, target_offset_y_m: 0.000, target_offset_z_m: 0.0, target_yaw_offset_deg: 0.0 }
