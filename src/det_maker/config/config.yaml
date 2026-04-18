@@ -79,8 +79,8 @@
   # For AUTO.RTL, if dock_lat/lon/alt is not configured the node will use home_position as the return/handoff target.
   mission_handoff_radius_m: 3.0
   search_height_m: 2.0
-  xy_align_descent_threshold_m: 0.05
-  xy_align_land_threshold_m: 0.03
+  xy_align_descent_threshold_m: 0.03
+  xy_align_land_threshold_m: 0.02
   land_commit_height_m: 0.15
   land_commit_height_hold_tolerance_m: 0.02
   search_height_p_gain: 0.6
