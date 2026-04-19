@@ -100,6 +100,8 @@ double ComputeCorrectedLidarHeightMeters(const geometry_msgs::Quaternion& orient
 
 void AutonomyStateMachine::SetParameters(const AutonomyParameters& params) {
     params_ = params;
+    small_marker_phase_sm_.SetParameters(params_.small_marker_phase);
+    small_marker_phase_sm_.Reset();
     ResetSearchPatternState(search_pattern_state_);
 }
 
@@ -772,6 +774,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             mission_handoff_since_ = ros::Time(0);
             offboard_prepare_started_ = ros::Time(0);
             landing_transition_pending_ = false;
+            small_marker_phase_sm_.Reset();
+            recovery_reacquire_gate_since_ = ros::Time(0);
+            recovery_reacquire_gate_active_ = false;
+            search_to_descent_gate_since_ = ros::Time(0);
             ResetRcOverrideTracking();
         }
         if (state_ == AutonomyState::VISUAL_DESCENT) {
@@ -786,12 +792,22 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             yaw_control_active_ = false;
             mission_handoff_since_ = ros::Time(0);
             landing_transition_pending_ = false;
+            small_marker_phase_sm_.Reset();
+            recovery_reacquire_gate_since_ = ros::Time(0);
+            recovery_reacquire_gate_active_ = (descent_recovery_attempts_ > 0);
+            search_to_descent_gate_since_ = ros::Time(0);
         }
         if (state_ == AutonomyState::PREPARE_OFFBOARD) {
             descent_recovery_attempts_ = 0;
             output.recovery_status_text = "recovery_reset";
             resumable_return_mode_valid_ = false;
             resumable_return_mode_.clear();
+        }
+        if (state_ == AutonomyState::LAND_COMMIT) {
+            small_marker_phase_sm_.Reset();
+            recovery_reacquire_gate_since_ = ros::Time(0);
+            recovery_reacquire_gate_active_ = false;
+            search_to_descent_gate_since_ = ros::Time(0);
         }
         if (state_ == AutonomyState::IDLE || state_ == AutonomyState::LANDED || state_ == AutonomyState::ABORTED) {
             search_anchor_valid_ = false;
@@ -816,6 +832,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             preoffboard_mode_request_pending_ = false;
             landing_transition_pending_ = false;
             descent_recovery_attempts_ = 0;
+            small_marker_phase_sm_.Reset();
+            recovery_reacquire_gate_since_ = ros::Time(0);
+            recovery_reacquire_gate_active_ = false;
+            search_to_descent_gate_since_ = ros::Time(0);
             ResetRcOverrideTracking();
         }
         last_state_ = state_;
@@ -1178,52 +1198,48 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     }
                 }
 
-                double search_hold_height_target_m = search_pattern_state_.hold_height_target_m;
-                if (target_visible) {
-                    search_pattern_state_.hold_height_target_m = current_height;
-                    search_hold_height_target_m = current_height;
-                    output.search_pattern_status_text = "target_detected_hold";
-                } else {
-                    const bool search_pattern_was_initialized = search_pattern_state_.initialized;
-                    const SearchPatternPhase previous_search_phase = search_pattern_state_.phase;
-                    const SearchPatternCommand pattern_command =
-                        StepSearchPattern(params_.search_pattern,
-                                          now,
-                                          current_height,
-                                          true,
-                                          params_.search_height_m,
-                                          search_pattern_state_);
-                    search_hold_height_target_m = pattern_command.hold_height_target_m;
-                    output.search_pattern_status_text = pattern_command.status_text;
+                const bool search_pattern_was_initialized = search_pattern_state_.initialized;
+                const SearchPatternPhase previous_search_phase = search_pattern_state_.phase;
+                const SearchPatternCommand pattern_command =
+                    StepSearchPattern(params_.search_pattern,
+                                      now,
+                                      current_height,
+                                      true,
+                                      params_.search_height_m,
+                                      search_pattern_state_);
+                const double search_hold_height_target_m = pattern_command.hold_height_target_m;
+                output.search_pattern_status_text = pattern_command.status_text;
 
-                    desired_pose.pose.position.x = search_anchor_pose_.pose.position.x + pattern_command.local_offset.x;
-                    desired_pose.pose.position.y = search_anchor_pose_.pose.position.y + pattern_command.local_offset.y;
-                    desired_pose.pose.orientation = search_anchor_pose_.pose.orientation;
+                // Keep SEARCH_MARKER motion behavior (figure-8 / staged search) even when
+                // target is visible. State transition to VISUAL_DESCENT is handled by a
+                // separate gate (distance + hold time), not by freezing SEARCH motion.
+                desired_pose.pose.position.x = search_anchor_pose_.pose.position.x + pattern_command.local_offset.x;
+                desired_pose.pose.position.y = search_anchor_pose_.pose.position.y + pattern_command.local_offset.y;
+                desired_pose.pose.orientation = search_anchor_pose_.pose.orientation;
 
-                    const bool phase_changed =
-                        !search_pattern_was_initialized ||
-                        pattern_command.phase != previous_search_phase;
-                    if (phase_changed) {
-                        if (pattern_command.timeout_hover) {
-                            ROS_WARN("SEARCH_MARKER timed out after staged figure-8 search, hovering and waiting for target");
-                        } else if (pattern_command.phase == SearchPatternPhase::ASCEND_TO_SAFE_HEIGHT) {
-                            ROS_INFO("SEARCH_MARKER moving to fixed search height %.2fm before figure-8 search",
+                const bool phase_changed =
+                    !search_pattern_was_initialized ||
+                    pattern_command.phase != previous_search_phase;
+                if (phase_changed) {
+                    if (pattern_command.timeout_hover) {
+                        ROS_WARN("SEARCH_MARKER timed out after staged figure-8 search, hovering and waiting for target");
+                    } else if (pattern_command.phase == SearchPatternPhase::ASCEND_TO_SAFE_HEIGHT) {
+                        ROS_INFO("SEARCH_MARKER moving to fixed search height %.2fm before figure-8 search",
+                                 pattern_command.hold_height_target_m);
+                    } else if (pattern_command.reclimb_active) {
+                        if (params_.search_pattern.reclimb_step_m <= 1e-3) {
+                            ROS_INFO("SEARCH_MARKER repeating stage-3 figure-8 search (%d/%d) at %.2fm",
+                                     pattern_command.stage3_retries_completed,
+                                     std::max(0, params_.search_pattern.reclimb_repeats_max),
                                      pattern_command.hold_height_target_m);
-                        } else if (pattern_command.reclimb_active) {
-                            if (params_.search_pattern.reclimb_step_m <= 1e-3) {
-                                ROS_INFO("SEARCH_MARKER repeating stage-3 figure-8 search (%d/%d) at %.2fm",
-                                         pattern_command.stage3_retries_completed,
-                                         std::max(0, params_.search_pattern.reclimb_repeats_max),
-                                         pattern_command.hold_height_target_m);
-                            } else {
-                                ROS_INFO("SEARCH_MARKER reclimbing to %.2fm before repeating stage-3 figure-8 search (%d/%d)",
-                                         pattern_command.hold_height_target_m,
-                                         pattern_command.stage3_retries_completed,
-                                         std::max(0, params_.search_pattern.reclimb_repeats_max));
-                            }
                         } else {
-                            ROS_INFO("SEARCH_MARKER entering %s", pattern_command.status_text.c_str());
+                            ROS_INFO("SEARCH_MARKER reclimbing to %.2fm before repeating stage-3 figure-8 search (%d/%d)",
+                                     pattern_command.hold_height_target_m,
+                                     pattern_command.stage3_retries_completed,
+                                     std::max(0, params_.search_pattern.reclimb_repeats_max));
                         }
+                    } else {
+                        ROS_INFO("SEARCH_MARKER entering %s", pattern_command.status_text.c_str());
                     }
                 }
 
@@ -1254,11 +1270,42 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
             if (target_visible) {
                 last_marker_seen_ = now;
                 stable_marker_frames_++;
-                if (stable_marker_frames_ >= params_.search_stable_detection_frames) {
+                const double search_xy_err = std::sqrt(
+                    input.target.relative_local.x * input.target.relative_local.x +
+                    input.target.relative_local.y * input.target.relative_local.y);
+                const bool search_xy_align_ok =
+                    std::isfinite(search_xy_err) &&
+                    search_xy_err <= std::max(0.0, params_.search_to_descent_xy_threshold_m);
+                if (search_xy_align_ok) {
+                    if (search_to_descent_gate_since_.isZero()) {
+                        search_to_descent_gate_since_ = now;
+                    }
+                } else {
+                    search_to_descent_gate_since_ = ros::Time(0);
+                }
+                const double search_hold_time_s = search_to_descent_gate_since_.isZero()
+                    ? 0.0
+                    : std::max(0.0, (now - search_to_descent_gate_since_).toSec());
+                const bool search_hold_ok =
+                    params_.search_to_descent_hold_time_s <= 1e-3 ||
+                    search_hold_time_s >= params_.search_to_descent_hold_time_s;
+                if (stable_marker_frames_ >= params_.search_stable_detection_frames &&
+                    search_xy_align_ok &&
+                    search_hold_ok) {
                     state_ = AutonomyState::VISUAL_DESCENT;
+                }
+                if (state_ == AutonomyState::SEARCH_MARKER) {
+                    std::ostringstream oss;
+                    oss << std::fixed << std::setprecision(2)
+                        << "target_detected_gate xy=" << search_xy_err
+                        << "m<=" << params_.search_to_descent_xy_threshold_m
+                        << "m hold=" << search_hold_time_s
+                        << "/" << params_.search_to_descent_hold_time_s << "s";
+                    output.search_pattern_status_text = oss.str();
                 }
             } else {
                 stable_marker_frames_ = 0;
+                search_to_descent_gate_since_ = ros::Time(0);
             }
             break;
         }
@@ -1399,6 +1446,56 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     horizontal_error > params_.xy_align_descent_threshold_m &&
                     params_.small_marker_unaligned_descent_rate_mps >= 0.0) {
                     descent_rate_limited = std::min(descent_rate_limited, params_.small_marker_unaligned_descent_rate_mps);
+                }
+
+                if (recovery_reacquire_gate_active_) {
+                    if (recovery_reacquire_gate_since_.isZero()) {
+                        recovery_reacquire_gate_since_ = now;
+                    }
+                    const double freeze_elapsed_s =
+                        std::max(0.0, (now - recovery_reacquire_gate_since_).toSec());
+                    const double freeze_time_s = std::max(0.0, params_.recovery_reacquire_freeze_time_s);
+                    const double release_xy_threshold_m = std::max(
+                        0.0,
+                        params_.recovery_reacquire_release_xy_threshold_m > 1e-6
+                            ? params_.recovery_reacquire_release_xy_threshold_m
+                            : params_.xy_align_descent_threshold_m);
+                    const int release_stable_frames =
+                        std::max(1, params_.recovery_reacquire_release_stable_frames);
+                    const bool reacquire_alignment_ready =
+                        (stable_marker_frames_ >= release_stable_frames) &&
+                        (horizontal_error <= release_xy_threshold_m);
+                    if (freeze_elapsed_s < freeze_time_s || !reacquire_alignment_ready) {
+                        descent_rate_limited = 0.0;
+                        std::ostringstream gate_oss;
+                        gate_oss << std::fixed << std::setprecision(2)
+                                 << "Reacquire hold: t=" << freeze_elapsed_s << "/" << freeze_time_s
+                                 << "s stable=" << stable_marker_frames_ << "/" << release_stable_frames
+                                 << " err=" << horizontal_error << "m<=" << release_xy_threshold_m << "m";
+                        output.small_marker_phase_text = gate_oss.str();
+                    } else {
+                        recovery_reacquire_gate_active_ = false;
+                        recovery_reacquire_gate_since_ = ros::Time(0);
+                    }
+                }
+
+                SmallMarkerPhaseInput small_phase_input;
+                small_phase_input.now = now;
+                small_phase_input.in_visual_descent = true;
+                small_phase_input.height_available = height_available;
+                small_phase_input.current_height_m = current_height;
+                small_phase_input.target_fresh = HasFreshTargetPose(input);
+                small_phase_input.small_marker_target = small_marker_target;
+                const SmallMarkerPhaseOutput small_phase_output = small_marker_phase_sm_.Step(small_phase_input);
+                output.small_marker_phase_text = small_phase_output.status;
+                if (small_phase_output.phase_active) {
+                    if (std::isfinite(small_phase_output.descent_rate_cap_mps)) {
+                        descent_rate_limited = std::min(descent_rate_limited,
+                                                        std::max(0.0, small_phase_output.descent_rate_cap_mps));
+                    }
+                    if (!small_phase_output.descent_allowed) {
+                        descent_rate_limited = 0.0;
+                    }
                 }
                 const bool yaw_aligned_for_descent =
                     (!params_.yaw_control_enabled ||
@@ -1752,6 +1849,8 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                       descent_recovery_attempts_,
                                       std::max(0, params_.descent_recovery_attempts_max));
                     enforce_search_height_before_detection_ = false;
+                    recovery_reacquire_gate_since_ = ros::Time(0);
+                    recovery_reacquire_gate_active_ = true;
                     state_ = AutonomyState::SEARCH_MARKER;
                 } else {
                     output.recovery_decision_pending = true;

@@ -61,6 +61,7 @@ set(MAIN_SOURCE
     ${PROJECT_SOURCE_DIR}/src/camera.cpp
     ${PROJECT_SOURCE_DIR}/src/autonomy_state_machine.cpp
     ${PROJECT_SOURCE_DIR}/src/landing_vision_pipeline.cpp
+    ${PROJECT_SOURCE_DIR}/src/small_marker_descent_state_machine.cpp
     ${PROJECT_SOURCE_DIR}/src/search_pattern.cpp
 )
 

@@ -43,6 +43,15 @@
   marker_priority_release_missing_frames: 3
   marker_priority_min_area_ratio: 0.005
   marker_priority_min_area_px: 12.0
+  # Dedicated low-altitude small-marker phase state machine.
+  # It latches to small-marker tracking near ground and applies conservative descent rules.
+  small_marker_phase_enabled: true
+  small_marker_phase_engage_below_height_m: 0.35
+  small_marker_phase_engage_stable_frames: 3
+  small_marker_phase_reacquire_stable_frames: 2
+  small_marker_phase_max_descent_rate_mps: 0.04
+  small_marker_phase_lost_hold_s: 0.35
+  small_marker_phase_require_small_marker_for_descent: true
   # Match the local Gazebo fpv_cam override:
   # 1920x1080 pinhole camera with 120 deg horizontal FOV.
   camera_fx: 554.256258
@@ -132,11 +141,18 @@
   max_target_age_s: 0.35
   marker_lost_timeout_s: 1.5
   search_stable_detection_frames: 2
+  search_to_descent_xy_threshold_m: 3.5
+  search_to_descent_hold_time_s: 0.35
   land_commit_stable_detection_frames: 3
   descent_recovery_enabled: true
   descent_recovery_attempts_max: 2
   descent_recovery_safe_hover_height_m: 6.0
   descent_recovery_height_tolerance_m: 0.05
+  # After long-loss recovery, freeze descent for N seconds and require
+  # alignment before releasing descent.
+  recovery_reacquire_freeze_time_s: 1.0
+  recovery_reacquire_release_xy_threshold_m: 0.08
+  recovery_reacquire_release_stable_frames: 3
   require_lidar_for_descent: false
   allow_auto_capture_dock_from_gps: false
   allow_home_position_as_dock: true

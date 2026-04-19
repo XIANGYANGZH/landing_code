@@ -20,6 +20,7 @@
 #include <sensor_msgs/Range.h>
 
 #include "search_pattern.h"
+#include "small_marker_descent_state_machine.h"
 
 namespace det_maker {
 
@@ -158,6 +159,10 @@ struct AutonomyParameters {
     double marker_lost_timeout_s = 0.8;
     // Minimum consecutive valid marker frames required to leave SEARCH_MARKER.
     int search_stable_detection_frames = 5;
+    // Additional gate before entering VISUAL_DESCENT:
+    // target must stay within this XY error threshold for hold_time_s.
+    double search_to_descent_xy_threshold_m = 0.10;
+    double search_to_descent_hold_time_s = 0.35;
     // Minimum consecutive valid marker frames required by LAND_COMMIT gate.
     int land_commit_stable_detection_frames = 5;
     // Legacy fallback parameter. Kept for backward-compatible loading only.
@@ -166,6 +171,11 @@ struct AutonomyParameters {
     int descent_recovery_attempts_max = 2;
     double descent_recovery_safe_hover_height_m = 4.0;
     double descent_recovery_height_tolerance_m = 0.05;
+    // After long-loss recovery re-enters VISUAL_DESCENT, freeze descent for a short
+    // period and require alignment before releasing descent.
+    double recovery_reacquire_freeze_time_s = 1.0;
+    double recovery_reacquire_release_xy_threshold_m = 0.08;
+    int recovery_reacquire_release_stable_frames = 3;
     bool require_lidar_for_descent = true;
     bool allow_auto_capture_dock_from_gps = false;
     bool allow_home_position_as_dock = false;
@@ -195,6 +205,7 @@ struct AutonomyParameters {
     // Extra safety for small-marker phase: when unaligned, limit descent speed.
     // Set < 0 to disable special limit.
     double small_marker_unaligned_descent_rate_mps = 0.0;
+    SmallMarkerPhaseParameters small_marker_phase;
     std::vector<MarkerLayoutEntry> marker_layout;
 };
 
@@ -314,6 +325,7 @@ struct StateMachineOutput {
     std::string recovery_prompt_text;
     std::string recovery_status_text = "idle";
     std::string land_commit_gate_text = "Land gate: idle";
+    std::string small_marker_phase_text = "inactive";
 };
 
 class AutonomyStateMachine {
@@ -447,6 +459,10 @@ private:
     std::string resumable_return_mode_;
     bool last_return_home_requested_input_ = false;
     std::string dock_target_source_ = "none";
+    SmallMarkerDescentStateMachine small_marker_phase_sm_;
+    ros::Time recovery_reacquire_gate_since_;
+    bool recovery_reacquire_gate_active_ = false;
+    ros::Time search_to_descent_gate_since_;
 };
 
 std::string AutonomyStateToString(AutonomyState state);

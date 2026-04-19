@@ -297,7 +297,8 @@ std::string BuildControlDebugText(const det_maker::StateMachineInput& input,
         << "  height_source: " << output.current_height_source
         << "  current_height_m: " << FormatDoubleOrNa(output.current_height_valid, output.current_height_m, 3) << "\n";
     oss << "search_pattern: " << output.search_pattern_status_text
-        << "  land_gate: " << output.land_commit_gate_text << "\n";
+        << "  land_gate: " << output.land_commit_gate_text
+        << "  small_marker_phase: " << output.small_marker_phase_text << "\n";
     oss << "descent_recovery_attempts: " << output.descent_recovery_attempts
         << "  recovery_status: " << output.recovery_status_text
         << "  decision_pending: " << BoolText(output.recovery_decision_pending) << "\n";
@@ -743,6 +744,12 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<int>("parameters/search_stable_detection_frames",
                   g_autonomy_params.search_stable_detection_frames,
                   legacy_stable_detection_frames);
+    nh.param<double>("parameters/search_to_descent_xy_threshold_m",
+                     g_autonomy_params.search_to_descent_xy_threshold_m,
+                     0.10);
+    nh.param<double>("parameters/search_to_descent_hold_time_s",
+                     g_autonomy_params.search_to_descent_hold_time_s,
+                     0.35);
     nh.param<int>("parameters/land_commit_stable_detection_frames",
                   g_autonomy_params.land_commit_stable_detection_frames,
                   legacy_stable_detection_frames);
@@ -758,6 +765,15 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<double>("parameters/descent_recovery_height_tolerance_m",
                      g_autonomy_params.descent_recovery_height_tolerance_m,
                      0.05);
+    nh.param<double>("parameters/recovery_reacquire_freeze_time_s",
+                     g_autonomy_params.recovery_reacquire_freeze_time_s,
+                     1.0);
+    nh.param<double>("parameters/recovery_reacquire_release_xy_threshold_m",
+                     g_autonomy_params.recovery_reacquire_release_xy_threshold_m,
+                     0.08);
+    nh.param<int>("parameters/recovery_reacquire_release_stable_frames",
+                  g_autonomy_params.recovery_reacquire_release_stable_frames,
+                  3);
     nh.param<bool>("parameters/require_lidar_for_descent",
                    g_autonomy_params.require_lidar_for_descent,
                    true);
@@ -818,6 +834,27 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<double>("parameters/small_marker_unaligned_descent_rate_mps",
                      g_autonomy_params.small_marker_unaligned_descent_rate_mps,
                      0.0);
+    nh.param<bool>("parameters/small_marker_phase_enabled",
+                   g_autonomy_params.small_marker_phase.enabled,
+                   true);
+    nh.param<double>("parameters/small_marker_phase_engage_below_height_m",
+                     g_autonomy_params.small_marker_phase.engage_below_height_m,
+                     0.35);
+    nh.param<int>("parameters/small_marker_phase_engage_stable_frames",
+                  g_autonomy_params.small_marker_phase.engage_stable_frames,
+                  3);
+    nh.param<int>("parameters/small_marker_phase_reacquire_stable_frames",
+                  g_autonomy_params.small_marker_phase.reacquire_stable_frames,
+                  2);
+    nh.param<double>("parameters/small_marker_phase_max_descent_rate_mps",
+                     g_autonomy_params.small_marker_phase.max_descent_rate_mps,
+                     0.04);
+    nh.param<double>("parameters/small_marker_phase_lost_hold_s",
+                     g_autonomy_params.small_marker_phase.lost_hold_s,
+                     0.35);
+    nh.param<bool>("parameters/small_marker_phase_require_small_marker_for_descent",
+                   g_autonomy_params.small_marker_phase.require_small_marker_for_descent,
+                   true);
     if (!LoadMarkerLayout(nh, g_autonomy_params)) {
         return false;
     }
@@ -979,6 +1016,9 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.search_stable_detection_frames,
              g_autonomy_params.land_commit_stable_detection_frames,
              g_autonomy_params.stable_detection_frames);
+    ROS_INFO("Search->Descent gate: xy<=%.2fm hold>=%.2fs",
+             g_autonomy_params.search_to_descent_xy_threshold_m,
+             g_autonomy_params.search_to_descent_hold_time_s);
     ROS_INFO("Safety gates: require_lidar=%s auto_capture_gps=%s auto_capture_home=%s require_mission_wp=%s wp_margin=%d mode_retry=%.2fs handoff_hold=%.2fs",
              g_autonomy_params.require_lidar_for_descent ? "true" : "false",
              g_autonomy_params.allow_auto_capture_dock_from_gps ? "true" : "false",
@@ -987,6 +1027,10 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.mission_handoff_waypoint_margin,
              g_autonomy_params.mode_request_retry_interval_s,
              g_autonomy_params.mission_handoff_hold_time_s);
+    ROS_INFO("Recovery reacquire gate: freeze=%.2fs release_xy<=%.2fm release_stable_frames>=%d",
+             g_autonomy_params.recovery_reacquire_freeze_time_s,
+             g_autonomy_params.recovery_reacquire_release_xy_threshold_m,
+             g_autonomy_params.recovery_reacquire_release_stable_frames);
     ROS_INFO("Manual takeover: rc_enabled=%s rc_topic=%s threshold=%d pwm hold=%.2fs fallback_mode=%s",
              g_autonomy_params.rc_manual_takeover_enabled ? "true" : "false",
              g_autonomy_params.rc_topic.c_str(),
@@ -1003,6 +1047,14 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.marker_priority_min_area_px);
     ROS_INFO("Small-marker descent limiter: unaligned_vz_max=%.2fm/s (<0 disabled)",
              g_autonomy_params.small_marker_unaligned_descent_rate_mps);
+    ROS_INFO("Small-marker phase: enabled=%s engage_h<=%.2fm engage_frames>=%d reacquire_frames>=%d cap_vz=%.2fm/s lost_hold=%.2fs require_small_for_descent=%s",
+             g_autonomy_params.small_marker_phase.enabled ? "true" : "false",
+             g_autonomy_params.small_marker_phase.engage_below_height_m,
+             g_autonomy_params.small_marker_phase.engage_stable_frames,
+             g_autonomy_params.small_marker_phase.reacquire_stable_frames,
+             g_autonomy_params.small_marker_phase.max_descent_rate_mps,
+             g_autonomy_params.small_marker_phase.lost_hold_s,
+             g_autonomy_params.small_marker_phase.require_small_marker_for_descent ? "true" : "false");
     for (const auto& entry : g_autonomy_params.marker_layout) {
         ROS_INFO("  Marker %d size=%.3fm target_offset=(%.3f, %.3f, %.3f)m yaw_offset=%.1fdeg",
                  entry.id,

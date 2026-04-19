@@ -22,6 +22,7 @@ import math
 import os
 import random
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -30,10 +31,11 @@ import sys
 import termios
 import threading
 import time
+import tty
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import rosgraph
 import rospy
@@ -536,7 +538,8 @@ class RandomMissionCommander:
                          takeoff_height_m: float,
                          monitor: Optional[TopicMonitor],
                          arm_timeout_s: float,
-                         arm_retry_interval_s: float) -> None:
+                         arm_retry_interval_s: float,
+                         quit_checker: Optional[Callable[[], None]] = None) -> None:
         ref_x = current_pose.pose.position.x
         ref_y = current_pose.pose.position.y
         ref_z = current_pose.pose.position.z
@@ -617,12 +620,16 @@ class RandomMissionCommander:
             # Fallback to arm attempts near timeout in case statustext stream is delayed.
             prewait_deadline = time.monotonic() + timeout_s * 0.6
             while monitor is not None and time.monotonic() < prewait_deadline:
+                if quit_checker is not None:
+                    quit_checker()
                 if monitor.arm_ready_seen():
                     observed_ready = True
                     break
                 time.sleep(min(0.25, retry_interval))
 
             while time.monotonic() < arm_deadline:
+                if quit_checker is not None:
+                    quit_checker()
                 if monitor is not None and monitor.arm_ready_seen():
                     observed_ready = True
                 try:
@@ -664,6 +671,10 @@ class RandomMissionCommander:
             ref_y,
             ref_z,
         )
+
+
+class UserQuitRequested(Exception):
+    """Raised when user requests graceful quit via keyboard hotkey."""
 
 
 class SingleRandomStabilityTester:
@@ -714,6 +725,8 @@ class SingleRandomStabilityTester:
         self._mission_commander: Optional[RandomMissionCommander] = None
         self._cleanup_done = False
         self._stdin_termios = None
+        self._stdin_hotkey_enabled = False
+        self._quit_requested = False
         if sys.stdin.isatty():
             try:
                 self._stdin_termios = termios.tcgetattr(sys.stdin.fileno())
@@ -737,6 +750,7 @@ class SingleRandomStabilityTester:
     def _wait_until(self, name: str, timeout_s: float, predicate, sleep_s: float = 0.2) -> None:
         start = time.monotonic()
         while True:
+            self._poll_quit_hotkey()
             if predicate():
                 return
             if rospy.is_shutdown():
@@ -744,6 +758,45 @@ class SingleRandomStabilityTester:
             if time.monotonic() - start > timeout_s:
                 raise TimeoutError(f"Timeout waiting for {name} ({timeout_s:.1f}s)")
             time.sleep(sleep_s)
+
+    def _sleep_with_quit_poll(self, duration_s: float, step_s: float = 0.1) -> None:
+        end_t = time.monotonic() + max(0.0, duration_s)
+        while time.monotonic() < end_t:
+            self._poll_quit_hotkey()
+            time.sleep(min(step_s, max(0.0, end_t - time.monotonic())))
+
+    def _enable_stdin_hotkey(self) -> None:
+        if self._stdin_hotkey_enabled:
+            return
+        if self._stdin_termios is None or not sys.stdin.isatty():
+            self.log("Hotkey disabled: current session is not an interactive TTY, 'q' cannot be captured.")
+            return
+        try:
+            tty.setcbreak(sys.stdin.fileno())
+            self._stdin_hotkey_enabled = True
+            self.log("Hotkey enabled: press 'q' to stop after current cleanup and print summary.")
+        except Exception:
+            self._stdin_hotkey_enabled = False
+
+    def _poll_quit_hotkey(self) -> None:
+        if self._quit_requested:
+            raise UserQuitRequested()
+        if not self._stdin_hotkey_enabled or not sys.stdin.isatty():
+            return
+        try:
+            readable, _, _ = select.select([sys.stdin], [], [], 0.0)
+        except Exception:
+            return
+        if not readable:
+            return
+        try:
+            data = sys.stdin.read(1)
+        except Exception:
+            data = ""
+        if data and data.lower() == "q":
+            self._quit_requested = True
+            self.log("Detected 'q' hotkey, stopping gracefully after current cleanup...")
+            raise UserQuitRequested()
 
     def ensure_xdotool(self) -> None:
         if self.args.return_trigger == "topic":
@@ -1089,6 +1142,7 @@ class SingleRandomStabilityTester:
             monitor=self._monitor,
             arm_timeout_s=self.args.arm_timeout_s,
             arm_retry_interval_s=self.args.arm_retry_interval_s,
+            quit_checker=self._poll_quit_hotkey,
         )
 
     def wait_final_waypoint(self) -> None:
@@ -1098,6 +1152,7 @@ class SingleRandomStabilityTester:
         start = time.monotonic()
         last_log = 0.0
         while True:
+            self._poll_quit_hotkey()
             if rospy.is_shutdown():
                 raise RuntimeError("ROS shutdown while waiting final waypoint.")
             if self._monitor.final_waypoint_reached():
@@ -1118,12 +1173,14 @@ class SingleRandomStabilityTester:
             time.sleep(0.2)
 
     def send_return_key_r(self) -> None:
+        self._poll_quit_hotkey()
         if self.args.return_trigger in ("auto", "topic"):
             if self._command_pub is None:
                 raise RuntimeError("Command publisher is not initialized.")
             self.log("Publishing /det_maker/command=return_home ...")
             msg = String(data="return_home")
             for _ in range(8):
+                self._poll_quit_hotkey()
                 self._command_pub.publish(msg)
                 time.sleep(0.12)
             if self.args.return_trigger == "topic":
@@ -1131,6 +1188,7 @@ class SingleRandomStabilityTester:
             if self._monitor is not None:
                 start = time.monotonic()
                 while time.monotonic() - start < 8.0:
+                    self._poll_quit_hotkey()
                     state = self._monitor.autonomy_state()
                     if state and state != "Idle":
                         self.log(f"Return command accepted via topic, autonomy_state={state}.")
@@ -1156,6 +1214,7 @@ class SingleRandomStabilityTester:
             return probe.stdout.strip().splitlines()[0].strip()
 
         while time.monotonic() < deadline:
+            self._poll_quit_hotkey()
             window_id = pick_window_id(["xdotool", "search", "--name", self.args.window_name])
             if window_id:
                 break
@@ -1193,6 +1252,7 @@ class SingleRandomStabilityTester:
         last_log = 0.0
         try:
             while True:
+                self._poll_quit_hotkey()
                 if rospy.is_shutdown():
                     raise RuntimeError("ROS shutdown while waiting landing result.")
                 if self._monitor.landing_failed_prompt():
@@ -1401,13 +1461,20 @@ class SingleRandomStabilityTester:
         self.ensure_xdotool()
         self.ensure_ros_master()
         self.init_ros()
+        self._enable_stdin_hotkey()
         results: List[SortieResult] = []
         interrupted = False
+        user_quit = False
         try:
             for i in range(1, self.args.sorties + 1):
+                self._poll_quit_hotkey()
                 self.log(f"========== Sortie {i}/{self.args.sorties} ==========")
+                result: Optional[SortieResult] = None
                 try:
                     result = self.run_one_sortie(i)
+                except UserQuitRequested:
+                    user_quit = True
+                    self.log("Graceful quit requested by user (q).")
                 except Exception as exc:  # pylint: disable=broad-except
                     self.log(f"Sortie {i}: exception: {exc}")
                     result = SortieResult(
@@ -1438,8 +1505,14 @@ class SingleRandomStabilityTester:
                     )
                 finally:
                     self.stop_stack()
-                    time.sleep(max(0.0, self.args.inter_sortie_wait_s))
-                results.append(result)
+                    self._sleep_with_quit_poll(max(0.0, self.args.inter_sortie_wait_s))
+                if result is not None:
+                    results.append(result)
+                if user_quit:
+                    break
+        except UserQuitRequested:
+            user_quit = True
+            self.log("Graceful quit requested by user (q).")
         except KeyboardInterrupt:
             interrupted = True
             self.log("KeyboardInterrupt received, stopping and cleaning up all background processes...")
