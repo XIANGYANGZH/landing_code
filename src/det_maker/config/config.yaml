@@ -59,7 +59,7 @@
   # Match the centered downward Gazebo mounting for landing_zxy::fpv_cam::link.
   camera_offset_x_m: 0.000000
   camera_offset_y_m: 0.000000
-  camera_offset_z_m: -0.050000
+  camera_offset_z_m: -0.030000
   camera_mount_roll_deg: 0.0
   camera_mount_pitch_deg: 0.0
   camera_mount_yaw_deg: 0.0
@@ -101,7 +101,7 @@
   xy_velocity_i_gain: 0.2
   xy_velocity_d_gain: 0.3
   max_xy_velocity_mps: 0.35
-  search_pattern_enabled: false
+  search_pattern_enabled: true
   search_pattern_type: "figure8"
   search_pattern_figure8_aspect_ratio: 0.80
   search_pattern_max_xy_velocity_mps: 2.5

@@ -320,7 +320,7 @@ bool AutonomyStateMachine::TryGetCurrentHeightMeters(const StateMachineInput& in
                                                     bool require_lidar) const {
     if (HasFreshLidar(input) &&
         std::isfinite(input.current_lidar.range) &&
-        input.current_lidar.range >= 0.15 &&
+        input.current_lidar.range >= 0.05 &&
         input.current_lidar.range <= input.current_lidar.max_range) {
         if (input.pose_received) {
             if (!input.pose_fresh) {
@@ -593,7 +593,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
 
     if (HasFreshLidar(input) &&
         std::isfinite(input.current_lidar.range) &&
-        input.current_lidar.range >= 0.15 &&
+        input.current_lidar.range >= 0.05 &&
         input.current_lidar.range <= input.current_lidar.max_range) {
         if (input.pose_received) {
             output.lidar_corrected_m = ComputeCorrectedLidarHeightMeters(input.current_pose.pose.orientation,

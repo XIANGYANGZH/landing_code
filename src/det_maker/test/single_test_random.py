@@ -40,7 +40,7 @@ import rospy
 import yaml
 from gazebo_msgs.msg import ModelStates
 from geometry_msgs.msg import PoseStamped
-from mavros_msgs.msg import CommandCode, HomePosition, ParamValue, State, Waypoint, WaypointList, WaypointReached
+from mavros_msgs.msg import CommandCode, HomePosition, ParamValue, State, StatusText, Waypoint, WaypointList, WaypointReached
 from mavros_msgs.srv import CommandBool, ParamSet, SetMode, WaypointClear, WaypointPull, WaypointPush
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import String
@@ -197,11 +197,15 @@ class TopicMonitor:
         self._uav_yaw_rad: Optional[float] = None
         self._board_yaw_rad: Optional[float] = None
         self._models_update_wall = 0.0
+        self._last_statustext = ""
+        self._status_update_wall = 0.0
+        self._arm_ready_seen = False
 
         rospy.Subscriber("/mavros/state", State, self._state_cb, queue_size=10)
         rospy.Subscriber("/mavros/local_position/pose", PoseStamped, self._pose_cb, queue_size=10)
         rospy.Subscriber("/mavros/global_position/global", NavSatFix, self._gps_cb, queue_size=10)
         rospy.Subscriber("/mavros/home_position/home", HomePosition, self._home_cb, queue_size=10)
+        rospy.Subscriber("/mavros/statustext/recv", StatusText, self._statustext_cb, queue_size=30)
         rospy.Subscriber("/mavros/mission/waypoints", WaypointList, self._wp_cb, queue_size=10)
         rospy.Subscriber("/mavros/mission/reached", WaypointReached, self._wp_reached_cb, queue_size=10)
         rospy.Subscriber("/det_maker/debug/flight", String, self._flight_cb, queue_size=10)
@@ -221,6 +225,9 @@ class TopicMonitor:
             self._recovery_status = ""
             self._land_commit_error = None
             self._land_commit_yaw_error_deg = None
+            self._last_statustext = ""
+            self._status_update_wall = 0.0
+            self._arm_ready_seen = False
 
     def _state_cb(self, msg: State) -> None:
         with self._lock:
@@ -242,6 +249,17 @@ class TopicMonitor:
         with self._lock:
             self._current_home = msg
             self._home_update_wall = time.monotonic()
+
+    def _statustext_cb(self, msg: StatusText) -> None:
+        text = msg.text.strip()
+        if not text:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._last_statustext = text
+            self._status_update_wall = now
+            if "ready for takeoff" in text.lower():
+                self._arm_ready_seen = True
 
     def _wp_cb(self, msg: WaypointList) -> None:
         with self._lock:
@@ -343,6 +361,14 @@ class TopicMonitor:
                 self._control_update_wall > start and
                 self._models_update_wall > start
             )
+
+    def arm_ready_seen(self) -> bool:
+        with self._lock:
+            return self._arm_ready_seen
+
+    def last_statustext(self) -> str:
+        with self._lock:
+            return self._last_statustext
 
     def snapshot_nav(self) -> Tuple[Optional[State], Optional[PoseStamped], Optional[NavSatFix], Optional[HomePosition]]:
         with self._lock:
@@ -507,7 +533,10 @@ class RandomMissionCommander:
                          current_state: Optional[State],
                          current_pose: PoseStamped,
                          current_gps: NavSatFix,
-                         takeoff_height_m: float) -> None:
+                         takeoff_height_m: float,
+                         monitor: Optional[TopicMonitor],
+                         arm_timeout_s: float,
+                         arm_retry_interval_s: float) -> None:
         ref_x = current_pose.pose.position.x
         ref_y = current_pose.pose.position.y
         ref_z = current_pose.pose.position.z
@@ -578,9 +607,44 @@ class RandomMissionCommander:
             raise rospy.ROSException(f"Mission upload failed, transferred={push_resp.wp_transfered}.")
 
         if current_state is None or not current_state.armed:
-            arm_resp = self.arming_client(True)
-            if not arm_resp.success:
-                raise rospy.ROSException("Failed to arm vehicle.")
+            retry_interval = max(0.2, float(arm_retry_interval_s))
+            timeout_s = max(retry_interval, float(arm_timeout_s))
+            arm_deadline = time.monotonic() + timeout_s
+            observed_ready = False
+            last_reason = ""
+
+            # Prefer waiting for PX4 explicit arm-ready signal before sending arm command.
+            # Fallback to arm attempts near timeout in case statustext stream is delayed.
+            prewait_deadline = time.monotonic() + timeout_s * 0.6
+            while monitor is not None and time.monotonic() < prewait_deadline:
+                if monitor.arm_ready_seen():
+                    observed_ready = True
+                    break
+                time.sleep(min(0.25, retry_interval))
+
+            while time.monotonic() < arm_deadline:
+                if monitor is not None and monitor.arm_ready_seen():
+                    observed_ready = True
+                try:
+                    arm_resp = self.arming_client(True)
+                except Exception as exc:  # pylint: disable=broad-except
+                    arm_resp = None
+                    last_reason = str(exc)
+                if arm_resp is not None and arm_resp.success:
+                    break
+                if monitor is not None:
+                    st = monitor.last_statustext()
+                    if st:
+                        last_reason = st
+                if arm_resp is not None and not arm_resp.success and not last_reason:
+                    last_reason = "arm service returned success=false"
+                time.sleep(retry_interval)
+            else:
+                ready_note = "observed" if observed_ready else "not_observed"
+                detail = last_reason if last_reason else "no_statustext"
+                raise rospy.ROSException(
+                    f"Failed to arm vehicle within {timeout_s:.1f}s (ready_for_takeoff={ready_note}, last_statustext={detail})."
+                )
 
         rospy.sleep(0.5)
         mode_resp = self.set_mode_client(base_mode=0, custom_mode="AUTO.MISSION")
@@ -1022,6 +1086,9 @@ class SingleRandomStabilityTester:
             current_pose=current_pose,
             current_gps=current_gps,
             takeoff_height_m=self.args.takeoff_height_m,
+            monitor=self._monitor,
+            arm_timeout_s=self.args.arm_timeout_s,
+            arm_retry_interval_s=self.args.arm_retry_interval_s,
         )
 
     def wait_final_waypoint(self) -> None:
@@ -1420,6 +1487,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--board-center-z-m", type=float, default=0.01, help="Board center Z used for random dock generation.")
     parser.add_argument("--dock-radius-m", type=float, default=5.0, help="Radius around board center for random dock generation.")
     parser.add_argument("--mission-speed-mps", type=float, default=3.0, help="Mission speed applied through PX4 params.")
+    parser.add_argument("--arm-timeout-s", type=float, default=35.0,
+                        help="Timeout window for arm retries.")
+    parser.add_argument("--arm-retry-interval-s", type=float, default=1.0,
+                        help="Retry interval for arm command.")
     parser.add_argument("--waypoint-hold-s", type=float, default=1.2, help="Hold time at random mission waypoint.")
     parser.add_argument("--waypoint-accept-radius-m", type=float, default=0.8, help="Acceptance radius for random mission waypoint.")
     parser.add_argument("--mission-final-waypoint-max-distance-to-dock-m", type=float, default=100.0,
