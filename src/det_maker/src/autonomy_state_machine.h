@@ -138,6 +138,18 @@ struct AutonomyParameters {
     double yaw_control_stable_delta_deg = 5.0;
     double yaw_control_stable_hold_time_s = 0.3;
     double yaw_align_land_threshold_deg = 15.0;
+    // Soft acceptance window for LAND_COMMIT geometry gate.
+    // Set <= 0 to fall back to strict xy_align_land_threshold_m / yaw_align_land_threshold_deg.
+    double land_commit_accept_xy_m = 0.0;
+    double land_commit_accept_yaw_deg = 0.0;
+    // Convergence guard before LAND_COMMIT hold timer starts:
+    // while inside acceptance window, require non-diverging trend for this duration.
+    double land_commit_convergence_hold_time_s = 0.5;
+    // Number of consecutive worsening samples allowed before convergence timer resets.
+    int land_commit_convergence_max_worsen_frames = 3;
+    // Worsening deltas used by convergence guard.
+    double land_commit_convergence_worsen_xy_m = 0.01;
+    double land_commit_convergence_worsen_yaw_deg = 2.0;
     double land_commit_max_horizontal_speed_mps = 0.15;
     double land_commit_max_vertical_speed_mps = 0.10;
     double land_commit_max_yaw_rate_deg_s = 10.0;
@@ -429,6 +441,10 @@ private:
     LastCommandType last_command_type_ = LastCommandType::NONE;
     ros::Time land_commit_conditions_since_;
     ros::Time land_commit_height_violation_since_;
+    ros::Time land_commit_convergence_since_;
+    double land_commit_prev_xy_error_ = std::numeric_limits<double>::infinity();
+    double land_commit_prev_yaw_error_deg_ = std::numeric_limits<double>::infinity();
+    int land_commit_convergence_worsen_frames_ = 0;
     ros::Time precommit_geometry_since_;
     ros::Time yaw_stable_since_;
     ros::Time last_yaw_measurement_time_;

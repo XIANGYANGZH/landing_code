@@ -131,6 +131,12 @@
   yaw_control_stable_delta_deg: 5.0
   yaw_control_stable_hold_time_s: 0.6
   yaw_align_land_threshold_deg: 5.0
+  land_commit_accept_xy_m: 0.06
+  land_commit_accept_yaw_deg: 10.0
+  land_commit_convergence_hold_time_s: 0.6
+  land_commit_convergence_max_worsen_frames: 3
+  land_commit_convergence_worsen_xy_m: 0.008
+  land_commit_convergence_worsen_yaw_deg: 1.5
   land_commit_max_horizontal_speed_mps: 0.08
   land_commit_max_vertical_speed_mps: 0.08
   land_commit_max_yaw_rate_deg_s: 10.0

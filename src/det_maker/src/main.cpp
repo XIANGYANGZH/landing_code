@@ -710,6 +710,24 @@ bool loadParameters(ros::NodeHandle& nh,
                      g_autonomy_params.yaw_control_stable_hold_time_s,
                      0.3);
     nh.param<double>("parameters/yaw_align_land_threshold_deg", g_autonomy_params.yaw_align_land_threshold_deg, 15.0);
+    nh.param<double>("parameters/land_commit_accept_xy_m",
+                     g_autonomy_params.land_commit_accept_xy_m,
+                     0.0);
+    nh.param<double>("parameters/land_commit_accept_yaw_deg",
+                     g_autonomy_params.land_commit_accept_yaw_deg,
+                     0.0);
+    nh.param<double>("parameters/land_commit_convergence_hold_time_s",
+                     g_autonomy_params.land_commit_convergence_hold_time_s,
+                     0.5);
+    nh.param<int>("parameters/land_commit_convergence_max_worsen_frames",
+                  g_autonomy_params.land_commit_convergence_max_worsen_frames,
+                  3);
+    nh.param<double>("parameters/land_commit_convergence_worsen_xy_m",
+                     g_autonomy_params.land_commit_convergence_worsen_xy_m,
+                     0.01);
+    nh.param<double>("parameters/land_commit_convergence_worsen_yaw_deg",
+                     g_autonomy_params.land_commit_convergence_worsen_yaw_deg,
+                     2.0);
     nh.param<double>("parameters/land_commit_max_horizontal_speed_mps",
                      g_autonomy_params.land_commit_max_horizontal_speed_mps,
                      0.15);
@@ -993,7 +1011,17 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.yaw_control_stable_delta_deg,
              g_autonomy_params.yaw_control_stable_hold_time_s,
              g_autonomy_params.yaw_align_land_threshold_deg);
-    ROS_INFO("Land commit gate: vxy<=%.2fm/s vz<=%.2fm/s yaw_rate<=%.1fdeg/s hold>=%.2fs height=%.2fm hold_tol=%.3fm rebound_grace=%.2fs velocity_topic=%s",
+    ROS_INFO("Land commit gate: accept_xy<=%.3fm accept_yaw<=%.1fdeg trend_hold>=%.2fs max_worsen=%d (dx>%.3fm dyaw>%.1fdeg) vxy<=%.2fm/s vz<=%.2fm/s yaw_rate<=%.1fdeg/s hold>=%.2fs height=%.2fm hold_tol=%.3fm rebound_grace=%.2fs velocity_topic=%s",
+             g_autonomy_params.land_commit_accept_xy_m > 1e-6
+                 ? g_autonomy_params.land_commit_accept_xy_m
+                 : g_autonomy_params.xy_align_land_threshold_m,
+             g_autonomy_params.land_commit_accept_yaw_deg > 1e-6
+                 ? g_autonomy_params.land_commit_accept_yaw_deg
+                 : g_autonomy_params.yaw_align_land_threshold_deg,
+             g_autonomy_params.land_commit_convergence_hold_time_s,
+             g_autonomy_params.land_commit_convergence_max_worsen_frames,
+             g_autonomy_params.land_commit_convergence_worsen_xy_m,
+             g_autonomy_params.land_commit_convergence_worsen_yaw_deg,
              g_autonomy_params.land_commit_max_horizontal_speed_mps,
              g_autonomy_params.land_commit_max_vertical_speed_mps,
              g_autonomy_params.land_commit_max_yaw_rate_deg_s,

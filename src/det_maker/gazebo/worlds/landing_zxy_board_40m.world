@@ -5,6 +5,24 @@
       <uri>model://sun</uri>
     </include>
 
+    <plugin name='wind_plugin' filename='libgazebo_wind_plugin.so'>
+      <frameId>base_link</frameId>
+      <robotNamespace/>
+      <windVelocityMean>2.0</windVelocityMean>
+      <windVelocityMax>6.0</windVelocityMax>
+      <windVelocityVariance>0.5</windVelocityVariance>
+      <windDirectionMean>1 0 0</windDirectionMean>
+      <windDirectionVariance>0.2</windDirectionVariance>
+      <windGustStart>0</windGustStart>
+      <windGustDuration>0</windGustDuration>
+      <windGustVelocityMean>0</windGustVelocityMean>
+      <windGustVelocityMax>8.0</windGustVelocityMax>
+      <windGustVelocityVariance>0</windGustVelocityVariance>
+      <windGustDirectionMean>0 1 0</windGustDirectionMean>
+      <windGustDirectionVariance>0</windGustDirectionVariance>
+      <windPubTopic>world_wind</windPubTopic>
+    </plugin>
+
     <model name="test_area_40m">
       <static>true</static>
       <pose>0 0 0.0005 0 0 0</pose>
