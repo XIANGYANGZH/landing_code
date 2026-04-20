@@ -89,8 +89,8 @@
   mission_handoff_radius_m: 3.0
   search_height_m: 2.0
   xy_align_descent_threshold_m: 0.05
-  xy_align_land_threshold_m: 0.03
-  land_commit_height_m: 0.15
+  xy_align_land_threshold_m: 0.05
+  land_commit_height_m: 0.2
   land_commit_height_hold_tolerance_m: 0.02
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
@@ -135,7 +135,7 @@
   land_commit_accept_yaw_deg: 10.0
   land_commit_convergence_hold_time_s: 0.6
   land_commit_convergence_max_worsen_frames: 3
-  land_commit_convergence_worsen_xy_m: 0.008
+  land_commit_convergence_worsen_xy_m: 0.02
   land_commit_convergence_worsen_yaw_deg: 1.5
   land_commit_max_horizontal_speed_mps: 0.08
   land_commit_max_vertical_speed_mps: 0.08

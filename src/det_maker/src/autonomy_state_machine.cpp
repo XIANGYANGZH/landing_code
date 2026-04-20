@@ -1714,13 +1714,12 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                      !yaw_gate_ready ||
                      !target_yaw_valid ||
                      yaw_error_abs_deg <= land_commit_accept_yaw_deg);
-                const bool land_commit_non_height_base_ok =
+                const bool land_commit_geometry_base_ok =
                     stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
                     horizontal_error <= land_commit_accept_xy_m &&
-                    yaw_aligned_accept &&
-                    velocity_stable;
+                    yaw_aligned_accept;
                 bool convergence_ok = true;
-                if (land_commit_non_height_base_ok) {
+                if (land_commit_geometry_base_ok) {
                     const double worsen_xy_m = std::max(0.0, params_.land_commit_convergence_worsen_xy_m);
                     const double worsen_yaw_deg = std::max(0.0, params_.land_commit_convergence_worsen_yaw_deg);
                     if (std::isfinite(land_commit_prev_xy_error_) &&
@@ -1757,8 +1756,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     convergence_ok = false;
                 }
                 const bool land_commit_non_height_ok =
-                    land_commit_non_height_base_ok &&
-                    convergence_ok;
+                    land_commit_geometry_base_ok &&
+                    convergence_ok &&
+                    velocity_stable;
                 bool land_commit_height_temporarily_tolerated = false;
                 if (!land_commit_height_ok &&
                     land_commit_hold_started &&
@@ -1869,10 +1869,12 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     }
                     land_commit_conditions_since_ = ros::Time(0);
                     land_commit_height_violation_since_ = ros::Time(0);
-                    land_commit_convergence_since_ = ros::Time(0);
-                    land_commit_prev_xy_error_ = std::numeric_limits<double>::infinity();
-                    land_commit_prev_yaw_error_deg_ = std::numeric_limits<double>::infinity();
-                    land_commit_convergence_worsen_frames_ = 0;
+                    if (!land_commit_geometry_base_ok) {
+                        land_commit_convergence_since_ = ros::Time(0);
+                        land_commit_prev_xy_error_ = std::numeric_limits<double>::infinity();
+                        land_commit_prev_yaw_error_deg_ = std::numeric_limits<double>::infinity();
+                        land_commit_convergence_worsen_frames_ = 0;
+                    }
                 }
             } else if (last_command_valid_ &&
                        (ros::Time::now() - last_marker_seen_).toSec() <= params_.marker_lost_timeout_s) {
