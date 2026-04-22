@@ -203,6 +203,10 @@ struct AutonomyParameters {
     int rc_override_threshold_pwm = 80;
     double rc_override_hold_time_s = 0.15;
     std::string manual_takeover_mode = "ALTCTL";
+    // When true, manual takeover during landing flow will not latch
+    // OFFBOARD re-entry inhibition. This allows triggering landing flow
+    // again without requiring disarm first.
+    bool allow_offboard_reentry_after_manual_takeover = false;
     // Marker selection priority:
     // when enabled and multiple allowed markers are stably visible,
     // prefer the physically smaller marker for final alignment.

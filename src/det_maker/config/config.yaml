@@ -90,7 +90,7 @@
   search_height_m: 2.0
   xy_align_descent_threshold_m: 0.05
   xy_align_land_threshold_m: 0.05
-  land_commit_height_m: 0.25
+  land_commit_height_m: 0.2
   land_commit_height_hold_tolerance_m: 0.02
   search_height_p_gain: 0.6
   search_height_i_gain: 0.0
@@ -176,3 +176,4 @@
   rc_override_threshold_pwm: 80
   rc_override_hold_time_s: 0.15
   manual_takeover_mode: "ALTCTL"
+  allow_offboard_reentry_after_manual_takeover: false

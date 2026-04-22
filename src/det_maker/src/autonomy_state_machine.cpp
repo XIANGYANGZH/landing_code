@@ -567,6 +567,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
     const std::string return_mode = active_return_mode_.empty() ? configured_return_mode : active_return_mode_;
     const bool return_mode_uses_mission_waypoints = (return_mode == "AUTO.MISSION");
     const bool return_mode_prefers_home_position = (return_mode == "AUTO.RTL");
+    const auto is_offboard_reentry_inhibited = [this]() {
+        return offboard_entry_inhibited_ &&
+               !params_.allow_offboard_reentry_after_manual_takeover;
+    };
     output.return_home_requested = input.return_home_requested;
     output.precision_landing_requested = input.precision_landing_requested;
     output.state = state_;
@@ -575,7 +579,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
     output.active_return_mode = return_mode;
     output.return_mode_switch_pending = return_mode_switch_pending_;
     output.mission_final_waypoint_ready_for_handoff = mission_final_waypoint_ready_for_handoff_;
-    output.offboard_entry_inhibited = offboard_entry_inhibited_;
+    output.offboard_entry_inhibited = is_offboard_reentry_inhibited();
     output.preoffboard_mode_request_pending = preoffboard_mode_request_pending_;
     output.last_position_command_valid =
         last_command_valid_ && last_command_type_ == LastCommandType::POSITION;
@@ -745,7 +749,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
 
         if (input.precision_landing_requested) {
-            if (offboard_entry_inhibited_) {
+            if (is_offboard_reentry_inhibited()) {
                 ROS_WARN_THROTTLE(1.0,
                                   "Precision landing blocked: OFFBOARD re-entry is inhibited after manual takeover in landing flow");
                 output.precision_landing_requested = false;
@@ -1021,7 +1025,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                               params_.mission_handoff_hold_time_s);
             if (distance_to_dock <= params_.mission_handoff_radius_m) {
                 if (handoff_hold_s >= params_.mission_handoff_hold_time_s) {
-                    if (offboard_entry_inhibited_) {
+                    if (is_offboard_reentry_inhibited()) {
                         ROS_WARN_THROTTLE(1.0,
                                           "Visual landing handoff blocked: OFFBOARD re-entry is inhibited after manual takeover in landing flow");
                         output.return_home_requested = false;
@@ -1043,7 +1047,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
         }
 
         case AutonomyState::PREPARE_OFFBOARD: {
-            if (offboard_entry_inhibited_) {
+            if (is_offboard_reentry_inhibited()) {
                 ROS_WARN_THROTTLE(1.0,
                                   "PREPARE_OFFBOARD blocked: OFFBOARD re-entry is inhibited after manual takeover in landing flow");
                 output.return_home_requested = false;
@@ -1069,7 +1073,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         ROS_WARN_THROTTLE(1.0,
                                           "Landing flow manually taken over before OFFBOARD (mode=%s), inhibiting further OFFBOARD entry",
                                           input.current_state.mode.c_str());
-                        offboard_entry_inhibited_ = true;
+                        if (!params_.allow_offboard_reentry_after_manual_takeover) {
+                            offboard_entry_inhibited_ = true;
+                        }
                         output.return_home_requested = false;
                         output.precision_landing_requested = false;
                         state_ = AutonomyState::ABORTED;
@@ -1094,7 +1100,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         ROS_WARN_THROTTLE(1.0,
                                           "Landing flow manually taken over before OFFBOARD (mode=%s), inhibiting further OFFBOARD entry",
                                           input.current_state.mode.c_str());
-                        offboard_entry_inhibited_ = true;
+                        if (!params_.allow_offboard_reentry_after_manual_takeover) {
+                            offboard_entry_inhibited_ = true;
+                        }
                         output.return_home_requested = false;
                         output.precision_landing_requested = false;
                         state_ = AutonomyState::ABORTED;
@@ -1140,7 +1148,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 ROS_WARN_THROTTLE(1.0,
                                   "OFFBOARD exited during SEARCH_MARKER (mode=%s), aborting autonomy",
                                   input.current_state.mode.c_str());
-                offboard_entry_inhibited_ = true;
+                if (!params_.allow_offboard_reentry_after_manual_takeover) {
+                    offboard_entry_inhibited_ = true;
+                }
                 output.return_home_requested = false;
                 output.precision_landing_requested = false;
                 manual_takeover_request_active_ = false;
@@ -1152,7 +1162,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 ROS_WARN("RC override detected during SEARCH_MARKER (max delta=%d pwm), requesting %s",
                          rc_override_delta_pwm,
                          params_.manual_takeover_mode.c_str());
-                offboard_entry_inhibited_ = true;
+                if (!params_.allow_offboard_reentry_after_manual_takeover) {
+                    offboard_entry_inhibited_ = true;
+                }
                 manual_takeover_request_active_ = true;
                 RequestFlightMode(mode_client, params_.manual_takeover_mode);
                 output.return_home_requested = false;
@@ -1342,11 +1354,20 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                                   "OFFBOARD exited during VISUAL_DESCENT (mode=%s), aborting autonomy",
                                   input.current_state.mode.c_str());
                 landing_transition_pending_ = false;
-                offboard_entry_inhibited_ = true;
+                if (!params_.allow_offboard_reentry_after_manual_takeover) {
+                    offboard_entry_inhibited_ = true;
+                }
                 output.return_home_requested = false;
                 output.precision_landing_requested = false;
                 manual_takeover_request_active_ = false;
                 state_ = AutonomyState::ABORTED;
+                break;
+            }
+            if (!HasFreshState(input)) {
+                ROS_WARN_THROTTLE(1.0,
+                                  "VISUAL_DESCENT waiting for fresh flight mode/state, freezing descent");
+                PublishHoldSetpoint(input, position_pub, velocity_pub, output);
+                output.land_commit_gate_text = "Land gate: blocked waiting state";
                 break;
             }
             int rc_override_delta_pwm = 0;
@@ -1354,7 +1375,9 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 ROS_WARN("RC override detected during VISUAL_DESCENT (max delta=%d pwm), requesting %s",
                          rc_override_delta_pwm,
                          params_.manual_takeover_mode.c_str());
-                offboard_entry_inhibited_ = true;
+                if (!params_.allow_offboard_reentry_after_manual_takeover) {
+                    offboard_entry_inhibited_ = true;
+                }
                 manual_takeover_request_active_ = true;
                 RequestFlightMode(mode_client, params_.manual_takeover_mode);
                 output.return_home_requested = false;
@@ -1373,6 +1396,14 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     input.target.relative_local.x * input.target.relative_local.x +
                     input.target.relative_local.y * input.target.relative_local.y);
                 const ros::Time now = ros::Time::now();
+                const double land_commit_accept_xy_m =
+                    (params_.land_commit_accept_xy_m > 1e-6)
+                        ? params_.land_commit_accept_xy_m
+                        : params_.xy_align_land_threshold_m;
+                const double land_commit_accept_yaw_deg =
+                    (params_.land_commit_accept_yaw_deg > 1e-6)
+                        ? params_.land_commit_accept_yaw_deg
+                        : params_.yaw_align_land_threshold_deg;
                 double current_height = 0.0;
                 const bool height_available = TryGetCurrentHeightMeters(input,
                                                                        current_height,
@@ -1518,10 +1549,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     }
                 }
                 const bool yaw_aligned_for_descent =
-                    (!params_.yaw_control_enabled ||
-                     !yaw_gate_ready ||
-                     !target_yaw_valid ||
-                     std::abs(target_yaw_error_rad) <= DegToRad(params_.yaw_align_land_threshold_deg));
+                    (!params_.yaw_control_enabled) ||
+                    (yaw_gate_ready &&
+                     target_yaw_valid &&
+                     std::abs(target_yaw_error_rad) <= DegToRad(land_commit_accept_yaw_deg));
                 bool precommit_hold_active = false;
                 if (height_available) {
                     const double precommit_guard_start_height_m = std::max(
@@ -1535,7 +1566,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     if (in_precommit_guard_window) {
                         const bool precommit_geometry_ready =
                             stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
-                            horizontal_error <= params_.xy_align_land_threshold_m &&
+                            horizontal_error <= land_commit_accept_xy_m &&
                             yaw_aligned_for_descent;
                         if (precommit_geometry_ready) {
                             if (precommit_geometry_since_.isZero()) {
@@ -1673,6 +1704,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                 double horizontal_speed = std::numeric_limits<double>::infinity();
                 double vertical_speed = std::numeric_limits<double>::infinity();
                 double yaw_rate_abs = std::numeric_limits<double>::infinity();
+                std::string velocity_gate_source = "none";
                 if (HasFreshVelocity(input)) {
                     const double vx = input.current_velocity.twist.linear.x;
                     const double vy = input.current_velocity.twist.linear.y;
@@ -1688,6 +1720,28 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                         horizontal_speed <= params_.land_commit_max_horizontal_speed_mps &&
                         vertical_speed <= params_.land_commit_max_vertical_speed_mps &&
                         yaw_rate_abs <= DegToRad(params_.land_commit_max_yaw_rate_deg_s);
+                    velocity_gate_source = "mavros_velocity";
+                } else if (UseVelocityControl() &&
+                           last_command_valid_ &&
+                           last_command_type_ == LastCommandType::VELOCITY &&
+                           !last_command_velocity_target_.header.stamp.isZero() &&
+                           (now - last_command_velocity_target_.header.stamp).toSec() <=
+                               std::max(0.2, 2.0 * params_.max_velocity_age_s)) {
+                    const double vx = last_command_velocity_target_.velocity.x;
+                    const double vy = last_command_velocity_target_.velocity.y;
+                    const double vz = last_command_velocity_target_.velocity.z;
+                    const double yaw_rate = last_command_velocity_target_.yaw_rate;
+                    horizontal_speed = std::sqrt(vx * vx + vy * vy);
+                    vertical_speed = std::abs(vz);
+                    yaw_rate_abs = std::abs(yaw_rate);
+                    velocity_stable =
+                        std::isfinite(horizontal_speed) &&
+                        std::isfinite(vertical_speed) &&
+                        std::isfinite(yaw_rate_abs) &&
+                        horizontal_speed <= params_.land_commit_max_horizontal_speed_mps &&
+                        vertical_speed <= params_.land_commit_max_vertical_speed_mps &&
+                        yaw_rate_abs <= DegToRad(params_.land_commit_max_yaw_rate_deg_s);
+                    velocity_gate_source = "cmd_fallback";
                 }
                 // LAND_COMMIT gate:
                 // Entry uses strict height <= land_commit_height_m.
@@ -1701,18 +1755,10 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     (land_commit_hold_started ? land_commit_height_hold_tolerance_m : 0.0);
                 const bool land_commit_height_ok =
                     height_available && current_height <= land_commit_height_limit_m;
-                const double land_commit_accept_xy_m =
-                    (params_.land_commit_accept_xy_m > 1e-6)
-                        ? params_.land_commit_accept_xy_m
-                        : params_.xy_align_land_threshold_m;
-                const double land_commit_accept_yaw_deg =
-                    (params_.land_commit_accept_yaw_deg > 1e-6)
-                        ? params_.land_commit_accept_yaw_deg
-                        : params_.yaw_align_land_threshold_deg;
                 const bool yaw_aligned_accept =
-                    (!params_.yaw_control_enabled ||
-                     !yaw_gate_ready ||
-                     !target_yaw_valid ||
+                    (!params_.yaw_control_enabled) ||
+                    (yaw_gate_ready &&
+                     target_yaw_valid &&
                      yaw_error_abs_deg <= land_commit_accept_yaw_deg);
                 const bool land_commit_geometry_base_ok =
                     stable_marker_frames_ >= params_.land_commit_stable_detection_frames &&
@@ -1861,7 +1907,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
                     } else if (!velocity_stable) {
                         std::ostringstream oss;
                         oss << std::fixed << std::setprecision(2)
-                            << "Land gate: waiting velocity stable vxy=" << horizontal_speed
+                            << "Land gate: waiting velocity stable(" << velocity_gate_source << ") vxy=" << horizontal_speed
                             << "m/s vz=" << vertical_speed
                             << "m/s yaw_rate=" << yaw_rate_abs * kRadToDeg
                             << "deg/s";
@@ -2070,7 +2116,7 @@ StateMachineOutput AutonomyStateMachine::Step(const StateMachineInput& input,
     output.active_return_mode = active_return_mode_.empty() ? configured_return_mode : active_return_mode_;
     output.return_mode_switch_pending = return_mode_switch_pending_;
     output.mission_final_waypoint_ready_for_handoff = mission_final_waypoint_ready_for_handoff_;
-    output.offboard_entry_inhibited = offboard_entry_inhibited_;
+    output.offboard_entry_inhibited = is_offboard_reentry_inhibited();
     output.preoffboard_mode_request_pending = preoffboard_mode_request_pending_;
     output.last_position_command_valid =
         last_command_valid_ && last_command_type_ == LastCommandType::POSITION;

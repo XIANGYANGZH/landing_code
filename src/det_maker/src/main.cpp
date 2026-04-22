@@ -831,6 +831,9 @@ bool loadParameters(ros::NodeHandle& nh,
     nh.param<std::string>("parameters/manual_takeover_mode",
                           g_autonomy_params.manual_takeover_mode,
                           "ALTCTL");
+    nh.param<bool>("parameters/allow_offboard_reentry_after_manual_takeover",
+                   g_autonomy_params.allow_offboard_reentry_after_manual_takeover,
+                   false);
     nh.param<bool>("parameters/prefer_smaller_marker_when_stable",
                    g_autonomy_params.prefer_smaller_marker_when_stable,
                    true);
@@ -1059,12 +1062,13 @@ bool loadParameters(ros::NodeHandle& nh,
              g_autonomy_params.recovery_reacquire_freeze_time_s,
              g_autonomy_params.recovery_reacquire_release_xy_threshold_m,
              g_autonomy_params.recovery_reacquire_release_stable_frames);
-    ROS_INFO("Manual takeover: rc_enabled=%s rc_topic=%s threshold=%d pwm hold=%.2fs fallback_mode=%s",
+    ROS_INFO("Manual takeover: rc_enabled=%s rc_topic=%s threshold=%d pwm hold=%.2fs fallback_mode=%s allow_offboard_reentry=%s",
              g_autonomy_params.rc_manual_takeover_enabled ? "true" : "false",
              g_autonomy_params.rc_topic.c_str(),
              g_autonomy_params.rc_override_threshold_pwm,
              g_autonomy_params.rc_override_hold_time_s,
-             g_autonomy_params.manual_takeover_mode.c_str());
+             g_autonomy_params.manual_takeover_mode.c_str(),
+             g_autonomy_params.allow_offboard_reentry_after_manual_takeover ? "true" : "false");
     ROS_INFO("Marker layout entries: %zu", g_autonomy_params.marker_layout.size());
     ROS_INFO("Marker priority: prefer_smaller=%s below_height<=%.2fm stable_frames>=%d release_missing=%d min_area_ratio=%.3f min_area_px=%.1f",
              g_autonomy_params.prefer_smaller_marker_when_stable ? "true" : "false",
